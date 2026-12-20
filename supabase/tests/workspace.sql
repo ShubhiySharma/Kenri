@@ -37,6 +37,68 @@ begin
   end if;
 end $$;
 
+do $$
+begin
+  if public.workspace_import_batch('[
+    {"source":" https://www.gov.uk/padded-source ","title":"Padded source","category":"Test","description":"Padded source must be ignored."},
+    {"source":"https://www.gov.uk/padded-source","title":"Unpadded source","category":"Test","description":"Unpadded source must be accepted."}
+  ]') <> 1 then
+    raise exception 'Padded and unpadded sources were not handled independently';
+  end if;
+  if not exists (
+    select 1 from public.workspace_imports
+    where source = 'https://www.gov.uk/padded-source'
+      and title = 'Unpadded source'
+  ) then
+    raise exception 'Unpadded source was not accepted';
+  end if;
+  if exists (
+    select 1 from public.workspace_imports
+    where source = ' https://www.gov.uk/padded-source '
+  ) then
+    raise exception 'Padded source was accepted';
+  end if;
+
+  if public.workspace_import_batch('[
+    {"source":"https://www.gov.uk/trailing/","title":"Trailing slash","category":"Test","description":"Trailing slash source must be ignored."},
+    {"source":"https://www.gov.uk/trailing/?q=1","title":"Trailing slash query","category":"Test","description":"Trailing slash before query must be ignored."}
+  ]') <> 0 then
+    raise exception 'Trailing-slash sources were accepted';
+  end if;
+  if exists (
+    select 1 from public.workspace_imports
+    where source like 'https://www.gov.uk/trailing%'
+  ) then
+    raise exception 'Trailing-slash source was stored';
+  end if;
+
+  delete from public.workspace_imports where source = 'https://www.gov.uk/padded-source';
+end $$;
+
+do $$
+declare event_id bigint;
+begin
+  insert into public.workspace_events (actor_id, subject_id, action, note)
+  values ('10000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000002', 'identity_probe', 'original audit row');
+  select id into event_id from public.workspace_events where action = 'identity_probe';
+  begin
+    update public.workspace_events set actor_id = null where id = event_id;
+    raise sqlstate 'P0004' using message = 'Actor identity clearing was accepted';
+  exception when raise_exception then null;
+  end;
+  begin
+    update public.workspace_events set subject_id = null where id = event_id;
+    raise sqlstate 'P0004' using message = 'Subject identity clearing was accepted';
+  exception when raise_exception then null;
+  end;
+  if (select actor_id from public.workspace_events where id = event_id)
+       is distinct from '10000000-0000-4000-8000-000000000002'::uuid
+     or (select subject_id from public.workspace_events where id = event_id)
+       is distinct from '10000000-0000-4000-8000-000000000002'::uuid then
+    raise exception 'Workspace event identity was changed';
+  end if;
+end $$;
+
 insert into public.workspace_events (actor_id, action, note)
 values ('10000000-0000-4000-8000-000000000002', 'immutability_probe', 'original audit row');
 

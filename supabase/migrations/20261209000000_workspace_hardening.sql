@@ -23,6 +23,7 @@ alter table public.workspace_imports
   add constraint workspace_imports_source_check check (
     char_length(source) <= 800 and
     source ~ '^https://[[:alnum:]][[:alnum:].-]*\.[[:alpha:]]{2,}([/?#][^[:space:][:cntrl:]]*)?$'
+    and source !~ '/([?#]|$)'
   ),
   drop constraint if exists workspace_imports_region_check,
   add constraint workspace_imports_region_check check (
@@ -47,7 +48,7 @@ begin
   end if;
   with incoming as (
     select
-      btrim(guide.source) as source,
+      guide.source as source,
       btrim(guide.title) as title,
       btrim(guide.category) as category,
       btrim(guide.description) as description,
@@ -78,6 +79,7 @@ begin
   where source is not null
     and char_length(source) <= 800
     and source ~ '^https://[[:alnum:]][[:alnum:].-]*\.[[:alpha:]]{2,}([/?#][^[:space:][:cntrl:]]*)?$'
+    and source !~ '/([?#]|$)'
     and char_length(title) between 3 and 150
     and char_length(category) between 2 and 60
     and char_length(description) between 15 and 700
@@ -136,8 +138,22 @@ as $$
 begin
   if tg_op = 'UPDATE'
      and (to_jsonb(new) - 'actor_id' - 'subject_id') = (to_jsonb(old) - 'actor_id' - 'subject_id')
-     and (new.actor_id is not distinct from old.actor_id or new.actor_id is null)
-     and (new.subject_id is not distinct from old.subject_id or new.subject_id is null)
+     and (
+       new.actor_id is not distinct from old.actor_id
+       or (
+         old.actor_id is not null
+         and new.actor_id is null
+         and not exists (select 1 from public.workspace_members where id = old.actor_id)
+       )
+     )
+     and (
+       new.subject_id is not distinct from old.subject_id
+       or (
+         old.subject_id is not null
+         and new.subject_id is null
+         and not exists (select 1 from public.workspace_members where id = old.subject_id)
+       )
+     )
      and (new.actor_id is distinct from old.actor_id or new.subject_id is distinct from old.subject_id)
   then
     return new;
@@ -195,15 +211,53 @@ revoke execute on function public.workspace_rulepack_spec_valid(jsonb) from publ
 grant execute on function public.workspace_questions_spec_valid(jsonb) to anon, authenticated;
 grant execute on function public.workspace_rulepack_spec_valid(jsonb) to anon, authenticated;
 
+-- Reconcile legacy values created before these constraints existed. Invalid metadata is
+-- reset to the safe default and invalid slugs are detached, preserving the records.
+update public.workspace_proposals
+set slug = null
+where slug is not null
+  and (char_length(slug) not between 1 and 80 or slug !~ '^[a-z0-9]+(-[a-z0-9]+)*$');
+
+update public.workspace_proposals
+set questions_spec = '{}'::jsonb
+where not public.workspace_questions_spec_valid(questions_spec);
+
+update public.workspace_proposals
+set rulepack_spec = '{}'::jsonb
+where not public.workspace_rulepack_spec_valid(rulepack_spec);
+
+update public.workspace_live_programs
+set slug = null
+where slug is not null
+  and (char_length(slug) not between 1 and 80 or slug !~ '^[a-z0-9]+(-[a-z0-9]+)*$');
+
+update public.workspace_live_programs
+set questions_spec = '{}'::jsonb
+where not public.workspace_questions_spec_valid(questions_spec);
+
+update public.workspace_live_programs
+set rulepack_spec = '{}'::jsonb
+where not public.workspace_rulepack_spec_valid(rulepack_spec);
+
+-- Add the new constraints without validating during the initial table scan, then
+-- validate them separately after legacy rows have been reconciled.
 alter table public.workspace_proposals
   drop constraint if exists workspace_proposals_questions_spec_check,
   add constraint workspace_proposals_questions_spec_check check (
     public.workspace_questions_spec_valid(questions_spec)
-  ),
+  ) not valid;
+alter table public.workspace_proposals
+  validate constraint workspace_proposals_questions_spec_check;
+
+alter table public.workspace_proposals
   drop constraint if exists workspace_proposals_rulepack_spec_check,
   add constraint workspace_proposals_rulepack_spec_check check (
     public.workspace_rulepack_spec_valid(rulepack_spec)
-  ),
+  ) not valid;
+alter table public.workspace_proposals
+  validate constraint workspace_proposals_rulepack_spec_check;
+
+alter table public.workspace_proposals
   drop constraint if exists workspace_proposals_slug_check,
   add constraint workspace_proposals_slug_check check (
     slug is null
@@ -211,17 +265,27 @@ alter table public.workspace_proposals
       char_length(slug) between 1 and 80
       and slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'
     )
-  );
+  ) not valid;
+alter table public.workspace_proposals
+  validate constraint workspace_proposals_slug_check;
 
 alter table public.workspace_live_programs
   drop constraint if exists workspace_live_programs_questions_spec_check,
   add constraint workspace_live_programs_questions_spec_check check (
     public.workspace_questions_spec_valid(questions_spec)
-  ),
+  ) not valid;
+alter table public.workspace_live_programs
+  validate constraint workspace_live_programs_questions_spec_check;
+
+alter table public.workspace_live_programs
   drop constraint if exists workspace_live_programs_rulepack_spec_check,
   add constraint workspace_live_programs_rulepack_spec_check check (
     public.workspace_rulepack_spec_valid(rulepack_spec)
-  ),
+  ) not valid;
+alter table public.workspace_live_programs
+  validate constraint workspace_live_programs_rulepack_spec_check;
+
+alter table public.workspace_live_programs
   drop constraint if exists workspace_live_programs_slug_check,
   add constraint workspace_live_programs_slug_check check (
     slug is null
@@ -229,7 +293,9 @@ alter table public.workspace_live_programs
       char_length(slug) between 1 and 80
       and slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'
     )
-  );
+  ) not valid;
+alter table public.workspace_live_programs
+  validate constraint workspace_live_programs_slug_check;
 
 -- 4. Replace remaining bare auth.uid() calls in older workspace RPCs.
 create or replace function public.workspace_join() returns public.workspace_members
