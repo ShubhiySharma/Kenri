@@ -1,4 +1,6 @@
 // ADR-0006: AES-256-GCM vault with PBKDF2-HMAC-SHA256 (>= 600,000 iterations).
+import { bytesToBase64, base64ToBytes } from './encoding.mjs';
+
 export const MIN_PBKDF2_ITERATIONS = 600_000;
 
 const subtle = () => globalThis.crypto.subtle;
@@ -32,16 +34,16 @@ export async function encryptVault(passphrase, profileObj, iterations = MIN_PBKD
   return {
     kdf: 'PBKDF2-HMAC-SHA256',
     iterations,
-    salt: Buffer.from(salt).toString('base64'),
-    nonce: Buffer.from(nonce).toString('base64'),
-    ciphertext: Buffer.from(ciphertext).toString('base64'),
+    salt: bytesToBase64(salt),
+    nonce: bytesToBase64(nonce),
+    ciphertext: bytesToBase64(ciphertext),
   };
 }
 
 export async function decryptVault(passphrase, envelope) {
-  const salt = Uint8Array.from(Buffer.from(envelope.salt, 'base64'));
-  const nonce = Uint8Array.from(Buffer.from(envelope.nonce, 'base64'));
-  const ciphertext = Uint8Array.from(Buffer.from(envelope.ciphertext, 'base64'));
+  const salt = base64ToBytes(envelope.salt);
+  const nonce = base64ToBytes(envelope.nonce);
+  const ciphertext = base64ToBytes(envelope.ciphertext);
   const key = await deriveVaultKey(passphrase, salt, envelope.iterations);
   const plainBuf = await subtle().decrypt({ name: 'AES-GCM', iv: nonce }, key, ciphertext);
   return JSON.parse(new TextDecoder().decode(plainBuf));

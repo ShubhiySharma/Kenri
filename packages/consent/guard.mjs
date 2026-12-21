@@ -19,7 +19,16 @@ export function verhoeffCheck(numStr) {
 
 export function looksLikeNationalId(raw) {
   const normalized = String(raw).replace(/[\s-]/g, '');
-  if (/^\d{9}$/.test(normalized)) return 'US_SSN';
+  if (/^\d{9}$/.test(normalized) && isPlausibleSsn(normalized)) return 'US_SSN';
   if (/^[2-9]\d{11}$/.test(normalized) && verhoeffCheck(normalized)) return 'IN_AADHAAR';
   return null;
+}
+
+// SSA never issues area 000, 666, or 900-999, group 00, or serial 0000, so
+// ordinary 9-digit numbers in those ranges are not SSNs.
+function isPlausibleSsn(digits) {
+  const area = Number(digits.slice(0, 3));
+  const group = Number(digits.slice(3, 5));
+  const serial = Number(digits.slice(5));
+  return area >= 1 && area <= 899 && area !== 666 && group >= 1 && serial >= 1;
 }

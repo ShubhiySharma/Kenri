@@ -10,11 +10,11 @@ Kenri contains software and a curated representation of eligibility rules. Peopl
 
 ## Decision
 
-Use [Apache 2.0](../../LICENSE) for code and documentation and [CC BY 4.0](../../LICENSE-DATA) for rulepack data. Require each contributor to sign off commits under the Developer Certificate of Origin. Record attribution and third-party scope in [NOTICE](../../NOTICE).
+Use [Apache 2.0](../../LICENSE) for code and documentation and [CC BY 4.0](../../LICENSE-DATA) for rulepack data. Contributions are accepted under the repository's inbound=outbound license terms without requiring a separate CLA or DCO `Signed-off-by` commit trailer. Record attribution and third-party scope in [NOTICE](../../NOTICE).
 
 ## Alternatives considered
 
-A single software license would simplify repository labeling but make attribution for adapted datasets less direct. A separate contributor license agreement would add an administrative step before contributions. DCO sign-off keeps the attestation with each commit.
+A single software license would simplify repository labeling but make attribution for adapted datasets less direct. A separate contributor license agreement or mandatory DCO commit trailer would add friction to contributor workflows.
 
 ## Consequences
 
@@ -22,4 +22,4 @@ Authors must respect source terms, cite official documents and keep attribution 
 
 ## Implementation and verification
 
-The [contributor guide](../../CONTRIBUTING.md#sign-off-every-commit-dco) describes attribution expectations. [CITATION.cff](../../CITATION.cff) describes how to cite the project.
+The [contributor guide](../../CONTRIBUTING.md#open-a-pull-request) describes contribution expectations. [CITATION.cff](../../CITATION.cff) describes how to cite the project.

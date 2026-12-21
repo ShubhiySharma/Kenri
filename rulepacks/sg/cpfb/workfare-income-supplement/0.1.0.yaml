@@ -1,0 +1,276 @@
+schema_version: 1
+id: sg.cpfb.workfare-income-supplement
+version: 0.1.0
+status: draft
+jurisdiction: SG
+authority: Central Provident Fund Board
+effective:
+  from: 2026-12-16
+  to: null
+review_due: 2027-03-16
+sources:
+  - id: eligibility
+    title: "What are the eligibility criteria of the Workfare Income Supplement scheme?"
+    url: "https://ask.gov.sg/cpf/questions/cmax5ald100xwy6x6k4no7lme"
+    retrieved: 2026-12-16
+inputs:
+  - id: singapore_citizen
+    type: bool
+  - id: age_or_disability
+    type: bool
+  - id: income_within_cap
+    type: bool
+  - id: meets_minimum_income_or_concession
+    type: bool
+  - id: self_employed
+    type: bool
+  - id: nti_declared_and_medisave_paid
+    type: bool
+  - id: annual_value_within_limit
+    type: bool
+  - id: owns_at_most_one_property
+    type: bool
+  - id: married
+    type: bool
+  - id: couple_owns_at_most_one_property
+    type: bool
+  - id: spouse_income_within_limit
+    type: bool
+criteria:
+  - id: citizenship
+    kind: require
+    when: "singapore_citizen"
+    source: eligibility
+    clause: "Eligibility (i)"
+  - id: age
+    kind: require
+    when: "age_or_disability"
+    source: eligibility
+    clause: "Eligibility (ii)"
+  - id: minimum-income
+    kind: require
+    when: "meets_minimum_income_or_concession"
+    source: eligibility
+    clause: "Eligibility (iii)"
+  - id: income
+    kind: require
+    when: "income_within_cap"
+    source: eligibility
+    clause: "Eligibility (iii)-(iv)"
+  - id: self-employed-declaration
+    kind: require
+    when: "not self_employed or nti_declared_and_medisave_paid"
+    source: eligibility
+    clause: "Eligibility (iv), self-employed person"
+  - id: annual-value
+    kind: require
+    when: "annual_value_within_limit"
+    source: eligibility
+    clause: "Eligibility (v)"
+  - id: property
+    kind: require
+    when: "owns_at_most_one_property"
+    source: eligibility
+    clause: "Eligibility (vi)"
+  - id: couple-property
+    kind: require
+    when: "not married or couple_owns_at_most_one_property"
+    source: eligibility
+    clause: "Eligibility (vii)"
+  - id: spouse-income
+    kind: require
+    when: "not married or spouse_income_within_limit"
+    source: eligibility
+    clause: "Eligibility (vii)"
+tests:
+  - name: Single employee meets all published conditions
+    as_of: 2026-12-16
+    given:
+      singapore_citizen: true
+      age_or_disability: true
+      income_within_cap: true
+      meets_minimum_income_or_concession: true
+      self_employed: false
+      annual_value_within_limit: true
+      owns_at_most_one_property: true
+      married: false
+    expect: eligible
+  - name: Married employee meets all conditions including spouse rules
+    as_of: 2026-12-16
+    given:
+      singapore_citizen: true
+      age_or_disability: true
+      income_within_cap: true
+      meets_minimum_income_or_concession: true
+      self_employed: false
+      annual_value_within_limit: true
+      owns_at_most_one_property: true
+      married: true
+      couple_owns_at_most_one_property: true
+      spouse_income_within_limit: true
+    expect: eligible
+  - name: Self-employed person who declared NTI and paid MediSave
+    as_of: 2026-12-16
+    given:
+      singapore_citizen: true
+      age_or_disability: true
+      income_within_cap: true
+      meets_minimum_income_or_concession: true
+      self_employed: true
+      nti_declared_and_medisave_paid: true
+      annual_value_within_limit: true
+      owns_at_most_one_property: true
+      married: false
+    expect: eligible
+  - name: Married but spouse income answer missing
+    as_of: 2026-12-16
+    given:
+      singapore_citizen: true
+      age_or_disability: true
+      income_within_cap: true
+      meets_minimum_income_or_concession: true
+      self_employed: false
+      annual_value_within_limit: true
+      owns_at_most_one_property: true
+      married: true
+      couple_owns_at_most_one_property: true
+    expect: needs_info
+  - name: Self-employed but NTI and MediSave answer missing
+    as_of: 2026-12-16
+    given:
+      singapore_citizen: true
+      age_or_disability: true
+      income_within_cap: true
+      meets_minimum_income_or_concession: true
+      self_employed: true
+      annual_value_within_limit: true
+      owns_at_most_one_property: true
+      married: false
+    expect: needs_info
+  - name: Self-employed without NTI declaration or MediSave contributions
+    as_of: 2026-12-16
+    given:
+      singapore_citizen: true
+      age_or_disability: true
+      income_within_cap: true
+      meets_minimum_income_or_concession: true
+      self_employed: true
+      nti_declared_and_medisave_paid: false
+      annual_value_within_limit: true
+      owns_at_most_one_property: true
+      married: false
+    expect: ineligible
+  - name: Not a Singapore citizen
+    as_of: 2026-12-16
+    given:
+      singapore_citizen: false
+      age_or_disability: true
+      income_within_cap: true
+      meets_minimum_income_or_concession: true
+      self_employed: false
+      annual_value_within_limit: true
+      owns_at_most_one_property: true
+      married: false
+    expect: ineligible
+  - name: Below the age condition
+    as_of: 2026-12-16
+    given:
+      singapore_citizen: true
+      age_or_disability: false
+      income_within_cap: true
+      meets_minimum_income_or_concession: true
+      self_employed: false
+      annual_value_within_limit: true
+      owns_at_most_one_property: true
+      married: false
+    expect: ineligible
+  - name: Income above the cap
+    as_of: 2026-12-16
+    given:
+      singapore_citizen: true
+      age_or_disability: true
+      income_within_cap: false
+      meets_minimum_income_or_concession: true
+      self_employed: false
+      annual_value_within_limit: true
+      owns_at_most_one_property: true
+      married: false
+    expect: ineligible
+  - name: Below minimum income and no concession
+    as_of: 2026-12-16
+    given:
+      singapore_citizen: true
+      age_or_disability: true
+      income_within_cap: true
+      meets_minimum_income_or_concession: false
+      self_employed: false
+      annual_value_within_limit: true
+      owns_at_most_one_property: true
+      married: false
+    expect: ineligible
+  - name: Home annual value above the limit
+    as_of: 2026-12-16
+    given:
+      singapore_citizen: true
+      age_or_disability: true
+      income_within_cap: true
+      meets_minimum_income_or_concession: true
+      self_employed: false
+      annual_value_within_limit: false
+      owns_at_most_one_property: true
+      married: false
+    expect: ineligible
+  - name: Owns more than one property
+    as_of: 2026-12-16
+    given:
+      singapore_citizen: true
+      age_or_disability: true
+      income_within_cap: true
+      meets_minimum_income_or_concession: true
+      self_employed: false
+      annual_value_within_limit: true
+      owns_at_most_one_property: false
+      married: false
+    expect: ineligible
+  - name: Married couple together own more than one property
+    as_of: 2026-12-16
+    given:
+      singapore_citizen: true
+      age_or_disability: true
+      income_within_cap: true
+      meets_minimum_income_or_concession: true
+      self_employed: false
+      annual_value_within_limit: true
+      owns_at_most_one_property: true
+      married: true
+      couple_owns_at_most_one_property: false
+      spouse_income_within_limit: true
+    expect: ineligible
+  - name: Spouse income above the limit
+    as_of: 2026-12-16
+    given:
+      singapore_citizen: true
+      age_or_disability: true
+      income_within_cap: true
+      meets_minimum_income_or_concession: true
+      self_employed: false
+      annual_value_within_limit: true
+      owns_at_most_one_property: true
+      married: true
+      couple_owns_at_most_one_property: true
+      spouse_income_within_limit: false
+    expect: ineligible
+  - name: Before the current recorded rule version
+    as_of: 2026-12-15
+    given:
+      singapore_citizen: true
+      age_or_disability: true
+      income_within_cap: true
+      meets_minimum_income_or_concession: true
+      self_employed: false
+      annual_value_within_limit: true
+      owns_at_most_one_property: true
+      married: false
+    expect: not_in_force
+# Platform-worker income rules are not modelled in this draft.
+# A jurisdiction reviewer is needed before promoting this draft.

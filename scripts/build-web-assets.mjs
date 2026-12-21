@@ -25,7 +25,7 @@ for (const program of programs) {
     throw new Error(`Unexpected rulepack identity or status for ${program.slug}`);
   }
   if (rulepack.inputs.length !== Object.keys(program.check.questions).length ||
-      rulepack.inputs.some(({ id, type }) => !Object.hasOwn(program.check.questions, id) || !["bool", "int"].includes(type)) ||
+      rulepack.inputs.some(({ id, type }) => !Object.hasOwn(program.check.questions, id) || !["bool", "int", "money"].includes(type)) ||
       rulepack.criteria.some(({ id, kind }) => kind !== "verify" && !Object.hasOwn(program.check.criteria, id))) {
     throw new Error(`Form metadata does not match rulepack ${rulepack.id}`);
   }

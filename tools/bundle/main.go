@@ -11,6 +11,9 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/SynthReaper/Kenri/packages/engine"
@@ -74,9 +77,14 @@ func main() {
 		}
 		sum := sha256.Sum256(raw)
 		entries[f] = hex.EncodeToString(sum[:])
-		if doc, err := rpfile.Load(f); err == nil {
-			rulepacks = append(rulepacks, doc.Rulepack)
+		doc, err := rpfile.Load(f)
+		if err != nil {
+			// A rulepack that cannot be parsed must not silently drop
+			// out of the bundle while its entry digest stays signed.
+			fmt.Fprintf(os.Stderr, "load %s: %v\n", f, err)
+			os.Exit(1)
 		}
+		rulepacks = append(rulepacks, doc.Rulepack)
 	}
 	payload, _ := json.Marshal(entries)
 	digest := sha256.Sum256(payload)
@@ -123,6 +131,9 @@ func verifyBundle(manifestPath, pubKeyPath string) error {
 	if !ok {
 		return fmt.Errorf("not an ECDSA public key")
 	}
+	if err := checkManifestConsistency(&m, filepath.Dir(manifestPath)); err != nil {
+		return err
+	}
 	payload, _ := json.Marshal(m.Entries)
 	digest := sha256.Sum256(payload)
 	sig, err := hex.DecodeString(m.Signature)
@@ -131,6 +142,55 @@ func verifyBundle(manifestPath, pubKeyPath string) error {
 	}
 	if !ecdsa.VerifyASN1(pub, digest[:], sig) {
 		return fmt.Errorf("ECDSA P-256 signature verification failed")
+	}
+	return nil
+}
+
+// checkManifestConsistency rejects manifests whose entries and rulepacks
+// diverge, and verifies every entry digest against the file on disk.
+// Entry paths are resolved relative to the working directory first (how
+// the bundle was built) and then relative to the manifest's directory.
+func checkManifestConsistency(m *bundleManifest, manifestDir string) error {
+	if len(m.Entries) == 0 {
+		return fmt.Errorf("bundle manifest has no entries")
+	}
+	if len(m.Entries) != len(m.Rulepacks) {
+		return fmt.Errorf("entries (%d) and rulepacks (%d) diverge", len(m.Entries), len(m.Rulepacks))
+	}
+	seen := map[string]bool{}
+	for _, rp := range m.Rulepacks {
+		if rp.ID == "" {
+			return fmt.Errorf("rulepack with empty id in bundle manifest")
+		}
+		if seen[rp.ID] {
+			return fmt.Errorf("duplicate rulepack id %q in bundle manifest", rp.ID)
+		}
+		seen[rp.ID] = true
+	}
+	paths := make([]string, 0, len(m.Entries))
+	for path := range m.Entries {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		expected := strings.ToLower(m.Entries[path])
+		if len(expected) != 64 {
+			return fmt.Errorf("entry %s: digest is not a SHA-256 hex string", path)
+		}
+		if _, err := hex.DecodeString(expected); err != nil {
+			return fmt.Errorf("entry %s: digest is not valid hex: %w", path, err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil && manifestDir != "" && manifestDir != "." {
+			raw, err = os.ReadFile(filepath.Join(manifestDir, path))
+		}
+		if err != nil {
+			return fmt.Errorf("entry %s: cannot read file on disk: %w", path, err)
+		}
+		sum := sha256.Sum256(raw)
+		if actual := hex.EncodeToString(sum[:]); actual != expected {
+			return fmt.Errorf("entry %s: digest mismatch (manifest %s, disk %s)", path, expected, actual)
+		}
 	}
 	return nil
 }

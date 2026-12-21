@@ -4,8 +4,17 @@ Significant user-facing changes belong here. Release entries should use the rele
 
 ## Unreleased
 
+### Fixed
+
+- Python SDK: `KenriApiError` keeps the `details` field, and a non-JSON error body (a proxy or gateway
+  page) becomes a `KenriApiError` with the HTTP status instead of a `JSONDecodeError` (#200).
+- TypeScript SDK: caller-supplied `options.headers` no longer discard the default
+  `Content-Type: application/json` (#218).
+
 ### Added
 
+- TypeScript SDK: `index.d.mts` declarations for `KenriClient`, `KenriApiError` and the documented
+  request/response types, plus `generatePacket` for `POST /v1/packets` (#218).
 - Global, dynamic benefits directory loaded from Supabase `workspace_live_programs` with local Go WebAssembly checks on `/programs/detail`.
 - Multi-role `/workspace` (`contributor`, `moderator`, `reviewer`, `admin`, `master_admin`) with bulk CSV/JSON import, global official URL metadata extraction, interactive Eligibility Rules builder, and browser-memory BYOK AI drafting (Gemini, OpenAI, Anthropic).
 - Automated WOCS issue claiming (`/claim`, `/unclaim`, `/status` with star + max-2-open-issue limit), 10-day stale expiry, and `workflow_run` PR labeling/guard support for fork PRs.
@@ -28,3 +37,5 @@ Significant user-facing changes belong here. Release entries should use the rele
 ### Upgrade note
 
 Keep `/sw.js` available when upgrading a deployment from the original preview. See the [deployment guide](apps/docs/README.md#update-and-roll-back) for migration and rollback.
+
+**Consent sharing & receipt format migration (`packages/consent`):** Sharing envelopes now require `ECDH-P256+HKDF-SHA256+AES-256-GCM` with a 16-byte `salt`, and consent receipts use recursive canonical JSON serialization (preserving nested keys and own `__proto__` properties). Legacy `ECDH-P256+AES-256-GCM` sharing envelopes and nested-payload receipts signed with the prior serializer are incompatible; callers must re-encrypt sharing envelopes and reissue affected receipts before upgrading.

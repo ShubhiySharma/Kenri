@@ -1,0 +1,11 @@
+id: za.sassa.child-support-grant
+jurisdiction: ZA
+authority: South African Social Security Agency
+names:
+  en: Child Support Grant
+categories:
+  - child-benefit
+official_url: https://www.gov.za/services/child-care-social-benefits/child-support-grant
+application_url: https://www.gov.za/services/child-care-social-benefits/child-support-grant
+languages:
+  - en

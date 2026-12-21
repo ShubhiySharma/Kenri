@@ -6,8 +6,32 @@ export function saveProgramHref(key: string) {
   return `/workspace/#save=${encodeURIComponent(key)}`;
 }
 
-export function programDetailHref(id: string) {
-  return `/programs/detail/?id=${encodeURIComponent(id)}`;
+
+export function programDetailHref(id: string, returnTo?: string) {
+  const params = new URLSearchParams({ id });
+
+  if (returnTo) {
+    params.set("returnTo", returnTo);
+  }
+
+  return `/programs/detail/?${params.toString()}`;
+}
+
+export function catalogReturnHref(filters: {
+  query: string;
+  region: string;
+  category: string;
+  checksOnly: boolean;
+}) {
+  const params = new URLSearchParams();
+
+  if (filters.query) params.set("q", filters.query);
+  if (filters.region) params.set("region", filters.region);
+  if (filters.category) params.set("support", filters.category);
+  if (filters.checksOnly) params.set("private", "1");
+
+  const query = params.toString();
+  return `/${query ? `?${query}` : ""}#browse`;
 }
 
 export interface LiveProgram {
@@ -20,6 +44,7 @@ export interface LiveProgram {
   description: string;
   source: string;
   published_at: string;
+  live_version?: number;
   questions_spec?: Record<string, { label: string; hint?: string; min?: number; max?: number }>;
   rulepack_spec?: Record<string, unknown>;
 }
@@ -49,7 +74,39 @@ export interface ProgramSearchResult {
   facets: ProgramSearchFacets;
   has_more: boolean;
   next_cursor: ProgramSearchCursor | null;
+  fromCache?: boolean;
 }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isProgramSearchResult(value: unknown): value is ProgramSearchResult {
+  if (!isRecord(value) || !isRecord(value.facets)) return false;
+
+  const facets = value.facets;
+  const nextCursor = value.next_cursor;
+  return (
+    Array.isArray(value.programs) &&
+    typeof value.total_count === "number" &&
+    Number.isSafeInteger(value.total_count) &&
+    value.total_count >= 0 &&
+    typeof value.catalog_count === "number" &&
+    Number.isSafeInteger(value.catalog_count) &&
+    value.catalog_count >= 0 &&
+    Array.isArray(facets.regions) &&
+    facets.regions.every((item) => typeof item === "string") &&
+    Array.isArray(facets.categories) &&
+    facets.categories.every((item) => typeof item === "string") &&
+    typeof value.has_more === "boolean" &&
+    (nextCursor === null ||
+      (isRecord(nextCursor) &&
+        typeof nextCursor.id === "string" &&
+        typeof nextCursor.published_at === "string")) &&
+    value.has_more === (nextCursor !== null)
+  );
+}
+
 export function buildProgramSearchParams(
   params: ProgramSearchParams = {},
 ) {
@@ -91,6 +148,7 @@ export function toCheckFromLive(program: LiveProgram): Check | undefined {
 export async function searchLivePrograms(
   params: ProgramSearchParams = {},
   signal?: AbortSignal,
+  options: { refresh?: boolean } = {},
 ): Promise<ProgramSearchResult> {
   if (!workspaceKey) {
     return {
@@ -106,14 +164,17 @@ export async function searchLivePrograms(
     };
   }
 
+  const headers: Record<string, string> = {
+    apikey: workspaceKey,
+    "Content-Type": "application/json",
+  };
+  if (options.refresh) headers["X-Kenri-Cache-Mode"] = "refresh";
+
   const response = await fetch(
     "/workspace-api/rest/v1/rpc/search_live_programs",
     {
       method: "POST",
-      headers: {
-        apikey: workspaceKey,
-        "Content-Type": "application/json",
-      },
+      headers,
       body: JSON.stringify(
         buildProgramSearchParams(params),
       ),
@@ -128,37 +189,15 @@ export async function searchLivePrograms(
     );
   }
 
-  const result = await response.json();
+  const result: unknown = await response.json();
 
-  if (
-    !result ||
-    !Array.isArray(result.programs) ||
-    !Number.isSafeInteger(result.total_count) ||
-    result.total_count < 0 ||
-    !Number.isSafeInteger(result.catalog_count) ||
-    result.catalog_count < 0 ||
-    !Array.isArray(result.facets?.regions) ||
-    !Array.isArray(result.facets?.categories) ||
-    !result.facets.regions.every(
-      (value: unknown) => typeof value === "string",
-    ) ||
-    !result.facets.categories.every(
-      (value: unknown) => typeof value === "string",
-    ) ||
-    typeof result.has_more !== "boolean" ||
-    (
-      result.next_cursor !== null &&
-      (
-        typeof result.next_cursor?.id !== "string" ||
-        typeof result.next_cursor?.published_at !== "string"
-      )
-    ) ||
-    result.has_more !== (result.next_cursor !== null)
-  ) {
+  if (!isProgramSearchResult(result)) {
     throw new Error("Unexpected catalog response.");
   }
 
-  return result as ProgramSearchResult;
+  return response.headers.get("X-Kenri-Cache") === "hit"
+    ? { ...result, fromCache: true }
+    : result;
 }
 export async function fetchLivePrograms(signal?: AbortSignal): Promise<LiveProgram[]> {
   if (!workspaceKey) return [];
@@ -204,4 +243,127 @@ export async function fetchLiveProgramById(idOrSlug: string, signal?: AbortSigna
   if (!response.ok) throw new Error("Could not load program details.");
   const rows: LiveProgram[] = await response.json();
   return rows[0] ?? null;
+}
+
+const CATALOG_CACHE_PREFIX = "kenri:catalog:v1:";
+const CATALOG_CACHE_LIMIT = 20;
+const CATALOG_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+interface CachedCatalogSearch {
+  accessedAt: number;
+  result: ProgramSearchResult;
+}
+
+function isCachedCatalogSearch(value: unknown): value is CachedCatalogSearch {
+  return (
+    isRecord(value) &&
+    typeof value.accessedAt === "number" &&
+    Number.isSafeInteger(value.accessedAt) &&
+    value.accessedAt > 0 &&
+    isProgramSearchResult(value.result)
+  );
+}
+
+function cachedAccessTime(storage: Storage, key: string): number {
+  try {
+    const raw = storage.getItem(key);
+    const entry: unknown = raw ? JSON.parse(raw) : null;
+    return isCachedCatalogSearch(entry) ? entry.accessedAt : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function catalogCacheKey(params: ProgramSearchParams = {}): string {
+  const normalized = buildProgramSearchParams(params);
+  return `${CATALOG_CACHE_PREFIX}${JSON.stringify({
+    q: normalized.query_input,
+    r: normalized.region_input,
+    c: normalized.category_input,
+    h: normalized.has_check,
+    l: normalized.page_limit,
+  })}`;
+}
+
+export function saveCachedCatalogSearch(
+  params: ProgramSearchParams,
+  result: ProgramSearchResult,
+): void {
+  if (typeof window === "undefined") return;
+
+  try {
+    const storage = window.localStorage;
+    const key = catalogCacheKey(params);
+    const cacheKeys: string[] = [];
+
+    for (let index = 0; index < storage.length; index += 1) {
+      const existingKey = storage.key(index);
+      if (existingKey?.startsWith(CATALOG_CACHE_PREFIX) && existingKey !== key) {
+        cacheKeys.push(existingKey);
+      }
+    }
+
+    cacheKeys.sort((left, right) => {
+      return cachedAccessTime(storage, left) - cachedAccessTime(storage, right);
+    });
+
+    while (cacheKeys.length >= CATALOG_CACHE_LIMIT) {
+      storage.removeItem(cacheKeys.shift()!);
+    }
+
+    const cached: CachedCatalogSearch = { accessedAt: Date.now(), result };
+    const serialized = JSON.stringify({
+      ...cached,
+      result: { ...result, fromCache: undefined },
+    });
+
+    for (;;) {
+      try {
+        storage.setItem(key, serialized);
+        return;
+      } catch {
+        const oldestKey = cacheKeys.shift();
+        if (!oldestKey) return;
+        storage.removeItem(oldestKey);
+      }
+    }
+  } catch {
+    // Offline caching is optional when storage is unavailable or full.
+  }
+}
+
+export function loadCachedCatalogSearch(
+  params: ProgramSearchParams,
+): ProgramSearchResult | null {
+  if (typeof window === "undefined") return null;
+
+  try {
+    const storage = window.localStorage;
+    const key = catalogCacheKey(params);
+    const raw = storage.getItem(key);
+    if (!raw) return null;
+
+    const parsed: unknown = JSON.parse(raw);
+    if (!isCachedCatalogSearch(parsed)) {
+      storage.removeItem(key);
+      return null;
+    }
+
+    if (Date.now() - parsed.accessedAt > CATALOG_CACHE_TTL_MS) {
+      storage.removeItem(key);
+      return null;
+    }
+
+    try {
+      storage.setItem(
+        key,
+        JSON.stringify({ ...parsed, accessedAt: Date.now() }),
+      );
+    } catch {
+      // Return the valid cached result even when refreshing its LRU timestamp fails.
+    }
+    return parsed.result;
+  } catch {
+    return null;
+  }
 }

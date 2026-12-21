@@ -23,6 +23,27 @@ function providerOrigin(provider: AiProvider): string {
   return ["https:", "", PROVIDER_HOSTS[provider]].join("/");
 }
 
+async function fetchWithTimeout<T>(
+  url: string,
+  init: RequestInit,
+  parseResponse: (response: Response) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 40_000);
+
+  try {
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    return await parseResponse(response);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error("AI request timed out after 40 seconds.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function draftSchemeWithAI({
   provider,
   apiKey,
@@ -53,20 +74,21 @@ export async function draftSchemeWithAI({
   if (provider === "gemini") {
     const endpoint = new URL("/v1beta/models/gemini-2.5-flash:generateContent", origin);
     endpoint.searchParams.set("key", apiKey.trim());
-    const res = await fetch(endpoint.toString(), {
+    const data = await fetchWithTimeout(endpoint.toString(), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
         generationConfig: { responseMimeType: "application/json" },
       }),
+    }, async (res) => {
+      if (!res.ok) throw new Error(`Gemini API returned ${res.status}`);
+      return await res.json();
     });
-    if (!res.ok) throw new Error(`Gemini API returned ${res.status}`);
-    const data = await res.json();
     rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
   } else if (provider === "openai") {
     const endpoint = new URL("/v1/chat/completions", origin);
-    const res = await fetch(endpoint.toString(), {
+    const data = await fetchWithTimeout(endpoint.toString(), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -77,13 +99,14 @@ export async function draftSchemeWithAI({
         response_format: { type: "json_object" },
         messages: [{ role: "user", content: prompt }],
       }),
+    }, async (res) => {
+      if (!res.ok) throw new Error(`OpenAI API returned ${res.status}`);
+      return await res.json();
     });
-    if (!res.ok) throw new Error(`OpenAI API returned ${res.status}`);
-    const data = await res.json();
     rawText = data?.choices?.[0]?.message?.content ?? "";
   } else {
     const endpoint = new URL("/v1/messages", origin);
-    const res = await fetch(endpoint.toString(), {
+    const data = await fetchWithTimeout(endpoint.toString(), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -96,9 +119,10 @@ export async function draftSchemeWithAI({
         max_tokens: 1500,
         messages: [{ role: "user", content: prompt }],
       }),
+    }, async (res) => {
+      if (!res.ok) throw new Error(`Anthropic API returned ${res.status}`);
+      return await res.json();
     });
-    if (!res.ok) throw new Error(`Anthropic API returned ${res.status}`);
-    const data = await res.json();
     rawText = data?.content?.[0]?.text ?? "";
   }
 
@@ -108,7 +132,7 @@ export async function draftSchemeWithAI({
   return {
     slug: parsed.slug,
     title: String(parsed.title ?? "").slice(0, 150),
-    region: String(parsed.region ?? "United Kingdom").slice(0, 60),
+    region: String(parsed.region ?? "Global").slice(0, 60),
     category: String(parsed.category ?? "Income & savings").slice(0, 60),
     authority: String(parsed.authority ?? "Official Agency").slice(0, 100),
     source: sourceUrl.trim(),
@@ -132,7 +156,16 @@ export function extractMetadataFromText(sourceUrl: string, rawText: string): Par
     else if (host === "europa.eu" || host.endsWith(".europa.eu")) { authority = "European Union"; region = "European Union"; }
     else if (host.endsWith(".gov.au")) { authority = "Australian Government"; region = "Australia"; }
     else if (host.endsWith(".gov.sg")) { authority = "Singapore Government"; region = "Singapore"; }
-    else if (host.endsWith(".gov.za")) { authority = "South African Government"; region = "South Africa"; }
+    else if (host === "gov.za" || host.endsWith(".gov.za")) { authority = "South African Government"; region = "South Africa"; }
+    else if (host.endsWith(".gov.br")) { authority = "Governo Federal do Brasil"; region = "Brazil"; }
+    else if (host.endsWith(".gob.mx")) { authority = "Gobierno de México"; region = "Mexico"; }
+    else if (host.endsWith(".go.ke")) { authority = "Government of Kenya"; region = "Kenya"; }
+    else if (host.endsWith(".gov.ph")) { authority = "Philippine Government"; region = "Philippines"; }
+    else if (host.endsWith(".go.jp")) { authority = "Government of Japan"; region = "Japan"; }
+    else if (host.endsWith(".govt.nz")) { authority = "New Zealand Government"; region = "New Zealand"; }
+    else if (host.endsWith(".gov.ng")) { authority = "Federal Government of Nigeria"; region = "Nigeria"; }
+    else if (host.endsWith(".gouv.fr")) { authority = "Gouvernement français"; region = "France"; }
+    else if (host.endsWith(".bund.de")) { authority = "Bundesregierung"; region = "Germany"; }
     else { authority = host; }
   } catch { /* Keep defaults if URL is incomplete. */ }
 
@@ -151,26 +184,46 @@ export function extractMetadataFromText(sourceUrl: string, rawText: string): Par
 
 export const MAX_BULK_ROWS = 200;
 
-function splitCsvLine(line: string): { cols: string[]; unclosedQuote: boolean } {
-  const out: string[] = [];
-  let cur = "";
+function parseCsvRecords(text: string): Array<{ fields: string[]; unclosedQuote: boolean }> {
+  const records: Array<{ fields: string[]; unclosedQuote: boolean }> = [];
+  let fields: string[] = [];
+  let field = "";
   let inQuotes = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === '"' && inQuotes && line[i + 1] === '"') {
-      cur += '"';
+
+  const pushRecord = () => {
+    fields.push(field);
+    if (fields.some((value) => value.trim() !== "")) {
+      records.push({ fields: fields.map((value) => value.trim()), unclosedQuote: inQuotes });
+    }
+    fields = [];
+    field = "";
+  };
+
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    const next = text[i + 1];
+
+    if (char === '"' && inQuotes && next === '"') {
+      field += '"';
       i += 1;
-    } else if (ch === '"') {
+    } else if (char === '"') {
       inQuotes = !inQuotes;
-    } else if (ch === "," && !inQuotes) {
-      out.push(cur.trim());
-      cur = "";
+    } else if (char === "," && !inQuotes) {
+      fields.push(field);
+      field = "";
+    } else if ((char === "\n" || char === "\r") && !inQuotes) {
+      if (char === "\r" && next === "\n") i += 1;
+      pushRecord();
     } else {
-      cur += ch;
+      field += char;
     }
   }
-  out.push(cur.trim());
-  return { cols: out, unclosedQuote: inQuotes };
+
+  if (field || fields.length > 0) {
+    pushRecord();
+  }
+
+  return records;
 }
 
 export function parseBulkInput(raw: string): { valid: BulkSchemeRow[]; errors: string[] } {
@@ -206,30 +259,42 @@ export function parseBulkInput(raw: string): { valid: BulkSchemeRow[]; errors: s
       rows.push({ rowNumber: idx + 1, data: item as Record<string, unknown> });
     });
   } else {
-    const lines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
-    if (lines.length < 2) {
-      return { valid: [], errors: ["CSV needs a header row and at least one data row."] };
-    }
-    const dataLineCount = lines.length - 1;
-    if (dataLineCount > MAX_BULK_ROWS) {
-      return {
-        valid: [],
-        errors: [`Batch size exceeds maximum of ${MAX_BULK_ROWS} rows (received ${dataLineCount}). Split into smaller batches.`],
-      };
-    }
-    const headerParse = splitCsvLine(lines[0]);
-    if (headerParse.unclosedQuote) {
+    const parsedRecords = parseCsvRecords(trimmed);
+    if (parsedRecords.length > 0 && parsedRecords[0].unclosedQuote) {
       return { valid: [], errors: ["Header row: malformed CSV (unclosed quote)."] };
     }
-    const headers = headerParse.cols.map((h) => h.toLowerCase());
-    for (let i = 1; i < lines.length; i += 1) {
-      const parsedLine = splitCsvLine(lines[i]);
-      if (parsedLine.unclosedQuote) {
-        errors.push(`Row ${i}: malformed CSV (unclosed quote).`);
-        continue;
-      }
+    if (parsedRecords.length < 2) {
+      return { valid: [], errors: ["CSV needs a header row and at least one data row."] };
+    }
+
+    const header = parsedRecords[0].fields;
+    const incompleteRecordIndex = parsedRecords.length - 1;
+    const incompleteRecord = parsedRecords[incompleteRecordIndex];
+    const completeRecords = incompleteRecord.unclosedQuote
+      ? parsedRecords.slice(0, incompleteRecordIndex)
+      : parsedRecords;
+
+    if (incompleteRecord.unclosedQuote) {
+      errors.push(`Row ${incompleteRecordIndex}: malformed CSV (unclosed quote).`);
+    }
+
+    if (completeRecords.length < 2) {
+      if (errors.length > 0) return { valid: [], errors };
+      return { valid: [], errors: ["CSV needs a header row and at least one data row."] };
+    }
+
+    const dataRecordCount = completeRecords.length - 1;
+    if (dataRecordCount > MAX_BULK_ROWS) {
+      return {
+        valid: [],
+        errors: [`Batch size exceeds maximum of ${MAX_BULK_ROWS} rows (received ${dataRecordCount}). Split into smaller batches.`, ...errors],
+      };
+    }
+
+    const headers = header.map((h) => h.trim().toLowerCase());
+    for (let i = 1; i < completeRecords.length; i += 1) {
       const obj: Record<string, unknown> = {};
-      headers.forEach((h, idx) => { obj[h] = parsedLine.cols[idx] ?? ""; });
+      headers.forEach((h, idx) => { obj[h] = completeRecords[i].fields[idx] ?? ""; });
       rows.push({ rowNumber: i, data: obj });
     }
   }

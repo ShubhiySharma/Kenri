@@ -27,7 +27,7 @@ The repository CLI reads a constrained YAML subset. Copy the structures in [the 
 | `date` | Calendar date in `YYYY-MM-DD` |
 | `enum`, `string` | Text. Define permissible enum values in its declaration. |
 
-Expressions support comparisons, membership, Boolean operations, integer arithmetic and built-ins such as `years_between`, `months_between`, `between`, `min` and `max`. Inspect the [evaluator and its tests](../packages/engine) for concrete function arguments and implemented aggregate behavior.
+Expressions support comparisons, membership, Boolean operations, integer and exact fixed-point decimal arithmetic (decimal literals such as `2.5`, unary minus such as `-income_offset`; decimals never go through binary floating point) and built-ins such as `years_between`, `months_between`, `between`, `min` and `max`. Inspect the [evaluator and its tests](../packages/engine) for concrete function arguments and implemented aggregate behavior.
 
 - A `require` criterion passes when its expression is true.
 - An `exclude` criterion passes when its expression is false.

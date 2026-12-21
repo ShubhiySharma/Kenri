@@ -61,20 +61,17 @@ Run commands from the repository root unless noted otherwise.
 | WOCS guard | `node --test .github/scripts/wocs-guard.test.js` |
 | Local verification used by CI | `node scripts/verify.mjs` after installing web dependencies |
 
-The repository root contains `go.work`. Use an explicit module path from the root, or run `go test ./...` from inside a module. Go race tests require a compatible C compiler. If your machine lacks one, run `node scripts/verify.mjs --no-race` and mention that in the PR. The GitHub verification job still runs race tests.
+The repository root contains `go.work`. Use an explicit module path from the root, or run `go test ./...` from inside a module. If root Go commands fail unexpectedly, run `go env GOWORK` to verify your shell or editor is not overriding `GOWORK` to `off` or another checkout. Go race tests require a compatible C compiler. If your machine lacks one, run `node scripts/verify.mjs --no-race` and mention that in the PR. The GitHub verification job still runs race tests.
 
-## Sign off every commit (DCO)
+## Commit and push
 
-The [Developer Certificate of Origin](https://developercertificate.org/) attests that you are allowed to contribute the change. Configure your Git name and email if this is a new installation, then add Git's sign-off trailer with `-s`.
+Configure your Git name and email if this is a new installation, then commit and push your branch (DCO `Signed-off-by` trailers are not required):
 
 ```sh
 git add path/to/changed-file
-git commit -s -m "Describe the change"
-git log -1 --format=%B
+git commit -m "Describe the change"
 git push -u origin HEAD
 ```
-
-The commit body should end with `Signed-off-by: Your Name <your-email>`. To add a missing trailer to your latest commit, run `git commit --amend --no-edit -s`. If you already pushed that commit, coordinate with anyone sharing the branch before updating your own fork with `git push --force-with-lease`.
 
 ## Open a pull request
 

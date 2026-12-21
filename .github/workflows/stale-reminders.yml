@@ -18,66 +18,321 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       issues: write
-      pull-requests: read
+      pull-requests: write
     steps:
-      - uses: actions/stale@5bef64f19d7facfb25b37b414482c7164d639639 # v9
-        with:
-          only-assigned: true
-          days-before-issue-stale: 7
-          days-before-pr-stale: -1
-          days-before-issue-close: -1
-          stale-issue-message: "Friendly reminder: this issue has been inactive for 7 days. Please share an update or open a linked PR — automated `/claim` assignments expire after 10 days of inactivity to keep the WOCS pool open."
-          stale-issue-label: "status/stale"
-      - name: Expire inactive automated /claim assignments after 10 days
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const { owner, repo } = context.repo;
+            const DAY_MS = 24 * 60 * 60 * 1000;
+            const REMIND_MS = 3 * DAY_MS;
+            const UNASSIGN_MS = 5 * DAY_MS;
+            const PR_CLOSE_MS = 5 * DAY_MS;
+            const REMINDER_MARKER = "<!-- kenri-stale-reminder -->";
             const now = Date.now();
-            const tenDaysMs = 10 * 24 * 60 * 60 * 1000;
 
-            const staleIssues = await github.paginate(
-              github.rest.issues.listForRepo,
-              { owner, repo, state: 'open', labels: 'status/stale', per_page: 100 }
-            );
-
-            for (const issue of staleIssues) {
-              if (issue.pull_request || !issue.assignees || issue.assignees.length === 0) continue;
-              const ageMs = now - Date.parse(issue.updated_at);
-              if (ageMs < tenDaysMs) continue;
-
-              // Only auto-expire automated /claim assignments (preserve manual maintainer assignments)
-              const comments = await github.paginate(
-                github.rest.issues.listComments,
-                { owner, repo, issue_number: issue.number, per_page: 100 }
-              );
-              const isAutoClaim = comments.some(c => (c.body || '').includes('kenri-auto-claim'));
-              if (!isAutoClaim) continue;
-
-              // Protect assignment if a qualifying linked PR was created
-              const timeline = await github.paginate(
-                github.rest.issues.listEventsForTimeline,
-                { owner, repo, issue_number: issue.number, per_page: 100 }
-              );
-              const hasLinkedPr = timeline.some(
-                ev => ev.event === 'cross-referenced' && ev.source && ev.source.issue && ev.source.issue.pull_request
-              );
-              if (hasLinkedPr) continue;
-
-              const logins = issue.assignees.map(a => a.login);
-              await github.rest.issues.removeAssignees({
-                owner,
-                repo,
-                issue_number: issue.number,
-                assignees: logins
-              });
-              try {
-                await github.rest.issues.removeLabel({ owner, repo, issue_number: issue.number, name: 'status/stale' });
-              } catch { /* Ignore if already removed. */ }
-              await github.rest.issues.createComment({
-                owner,
-                repo,
-                issue_number: issue.number,
-                body: `Unassigned ${logins.map(l => `@${l}`).join(', ')} after 10 days of inactivity without a linked PR. This issue is available again — comment \`/claim\` to pick it up.`
-              });
+            function parseLinkedIssues(text) {
+              if (!text) return [];
+              const re = /\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)\s+#(\d+)\b/gi;
+              const nums = new Set();
+              let m;
+              while ((m = re.exec(text)) !== null) {
+                nums.add(Number(m[1]));
+              }
+              return [...nums];
             }
+
+            async function getLinkedOpenPrs(issueNumber) {
+              const events = await github.paginate(
+                github.rest.issues.listEventsForTimeline,
+                { owner, repo, issue_number: issueNumber, per_page: 100 }
+              );
+              const linked = [];
+              for (const ev of events) {
+                if (
+                  ev.event === "cross-referenced" &&
+                  ev.source?.issue?.pull_request &&
+                  ev.source.issue.state === "open"
+                ) {
+                  linked.push(ev.source.issue.number);
+                }
+              }
+              return linked;
+            }
+
+            async function unassignIssueAuthor(issueNumber, authorLogin, reason) {
+              try {
+                const { data: issue } = await github.rest.issues.get({
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                });
+                if (issue.state !== "open") return false;
+                const assignees = (issue.assignees || []).map((a) => a.login);
+                if (!assignees.includes(authorLogin)) return false;
+
+                await github.rest.issues.removeAssignees({
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                  assignees: [authorLogin],
+                });
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                  body: `@${authorLogin} was unassigned because ${reason}. This issue is open again — comment \`/claim\` to pick it up.`,
+                });
+                return true;
+              } catch (err) {
+                core.warning(`Failed to unassign #${issueNumber}: ${err.message}`);
+                return false;
+              }
+            }
+
+            const openIssues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: "open",
+              per_page: 100,
+            });
+
+            const issueRows = [];
+            for (const issue of openIssues) {
+              if (issue.pull_request) continue;
+
+              const labels = (issue.labels || []).map((l) =>
+                typeof l === "string" ? l : l.name
+              );
+              if (labels.includes("status/stale")) {
+                await github.rest.issues
+                  .removeLabel({
+                    owner,
+                    repo,
+                    issue_number: issue.number,
+                    name: "status/stale",
+                  })
+                  .catch(() => {});
+              }
+
+              const assignees = (issue.assignees || []).map((a) => a.login);
+              if (assignees.length === 0) continue;
+
+              const linkedOpenPrs = await getLinkedOpenPrs(issue.number);
+              if (linkedOpenPrs.length > 0) {
+                issueRows.push({
+                  number: issue.number,
+                  assignees: assignees.join(", "),
+                  ageDays: Math.floor((now - Date.parse(issue.updated_at)) / DAY_MS),
+                  action: `Linked PR #${linkedOpenPrs[0]}`,
+                });
+                continue;
+              }
+
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number: issue.number,
+                per_page: 100,
+              });
+
+              const hasClaimMarker = comments.some((c) =>
+                (c.body || "").includes("kenri-auto-claim")
+              );
+
+              // Measure inactivity from the latest non-bot comment or issue update
+              let lastActivityMs = Date.parse(issue.created_at);
+              for (const c of comments) {
+                if ((c.body || "").includes(REMINDER_MARKER)) continue;
+                const ts = Date.parse(c.updated_at || c.created_at);
+                if (ts > lastActivityMs) lastActivityMs = ts;
+              }
+              const idleMs = now - lastActivityMs;
+              const idleDays = Math.floor(idleMs / DAY_MS);
+
+              if (idleMs >= UNASSIGN_MS && hasClaimMarker) {
+                await github.rest.issues.removeAssignees({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  assignees,
+                });
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  body: `${assignees.map((a) => `@${a}`).join(" ")} — unassigned after ${idleDays} days without an open linked PR or update so another contributor can pick this up. Comment \`/claim\` if you resume work.`,
+                });
+                issueRows.push({
+                  number: issue.number,
+                  assignees: assignees.join(", "),
+                  ageDays: idleDays,
+                  action: "Unassigned (5d+)",
+                });
+                continue;
+              }
+
+              const alreadyReminded = comments.some((c) =>
+                (c.body || "").includes(REMINDER_MARKER)
+              );
+              if (idleMs >= REMIND_MS && !alreadyReminded) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  body: `${REMINDER_MARKER}\nHi ${assignees.map((a) => `@${a}`).join(" ")}, checking in after ${idleDays} days — please share a brief update or link an open draft PR. Auto-claimed issues with no linked PR are unassigned after 5 days of inactivity.`,
+                });
+                issueRows.push({
+                  number: issue.number,
+                  assignees: assignees.join(", "),
+                  ageDays: idleDays,
+                  action: "Reminded (3d+)",
+                });
+              } else {
+                issueRows.push({
+                  number: issue.number,
+                  assignees: assignees.join(", "),
+                  ageDays: idleDays,
+                  action: "Active",
+                });
+              }
+            }
+
+            // Monitor open PRs: close PRs with a review and >= 5 days of no author commit/comment
+            const openPrs = await github.paginate(github.rest.pulls.list, {
+              owner,
+              repo,
+              state: "open",
+              per_page: 100,
+            });
+
+            const prRows = [];
+            for (const pr of openPrs) {
+              if (pr.draft) {
+                prRows.push({ number: pr.number, author: pr.user?.login || "unknown", idleDays: 0, action: "Draft" });
+                continue;
+              }
+              const author = pr.user?.login;
+              const [reviews, comments, headCommit] = await Promise.all([
+                github.paginate(github.rest.pulls.listReviews, {
+                  owner,
+                  repo,
+                  pull_number: pr.number,
+                  per_page: 100,
+                }),
+                github.paginate(github.rest.issues.listComments, {
+                  owner,
+                  repo,
+                  issue_number: pr.number,
+                  per_page: 100,
+                }),
+                github.rest.repos.getCommit({
+                  owner,
+                  repo,
+                  ref: pr.head.sha,
+                }),
+              ]);
+
+              const reviewEvents = reviews.filter(
+                (r) => r.user?.login !== author && (r.state === "CHANGES_REQUESTED" || r.state === "COMMENTED")
+              );
+              const latestCommitMs = Date.parse(
+                headCommit.data.commit?.committer?.date ||
+                headCommit.data.commit?.author?.date ||
+                pr.updated_at
+              );
+
+              if (reviewEvents.length === 0) {
+                prRows.push({
+                  number: pr.number,
+                  author: author || "unknown",
+                  idleDays: Math.floor((now - latestCommitMs) / DAY_MS),
+                  action: "Awaiting review",
+                });
+                continue;
+              }
+
+              const latestReviewMs = Math.max(
+                ...reviewEvents.map((r) => Date.parse(r.submitted_at || pr.updated_at))
+              );
+              const latestAuthorCommentMs = comments
+                .filter((c) => c.user?.login === author)
+                .reduce((max, c) => Math.max(max, Date.parse(c.updated_at || c.created_at)), 0);
+
+              const lastAuthorActivityMs = Math.max(latestCommitMs, latestAuthorCommentMs);
+              const sinceReviewMs = now - latestReviewMs;
+              const sinceAuthorMs = now - lastAuthorActivityMs;
+
+              if (sinceReviewMs >= PR_CLOSE_MS && sinceAuthorMs >= PR_CLOSE_MS) {
+                const idleDays = Math.floor(sinceAuthorMs / DAY_MS);
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: pr.number,
+                  body: `Closing this PR automatically after ${idleDays} days without an author commit or reply following review feedback. Feel free to reopen or open a fresh PR once updated.`,
+                });
+                await github.rest.pulls.update({
+                  owner,
+                  repo,
+                  pull_number: pr.number,
+                  state: "closed",
+                });
+                if (author) {
+                  for (const issueNum of parseLinkedIssues(pr.body)) {
+                    await unassignIssueAuthor(
+                      issueNum,
+                      author,
+                      `linked PR #${pr.number} was closed after ${idleDays} days of inactivity`
+                    );
+                  }
+                }
+                prRows.push({
+                  number: pr.number,
+                  author: author || "unknown",
+                  idleDays,
+                  action: "Closed (5d+ post-review)",
+                });
+              } else {
+                prRows.push({
+                  number: pr.number,
+                  author: author || "unknown",
+                  idleDays: Math.floor(sinceAuthorMs / DAY_MS),
+                  action: "In review",
+                });
+              }
+            }
+
+            // Also unassign authors from open issues linked to recently closed unmerged PRs
+            const closedPrs = await github.rest.pulls.list({
+              owner,
+              repo,
+              state: "closed",
+              sort: "updated",
+              direction: "desc",
+              per_page: 30,
+            });
+            for (const cpr of closedPrs.data) {
+              if (cpr.merged_at || !cpr.user?.login) continue;
+              for (const issueNum of parseLinkedIssues(cpr.body)) {
+                await unassignIssueAuthor(
+                  issueNum,
+                  cpr.user.login,
+                  `linked PR #${cpr.number} was closed without merging`
+                );
+              }
+            }
+
+            await core.summary
+              .addHeading("Kenri PR & Issue Health Monitor")
+              .addTable([
+                [
+                  { data: "Type", header: true },
+                  { data: "#", header: true },
+                  { data: "Owner / Assignees", header: true },
+                  { data: "Idle (days)", header: true },
+                  { data: "Status", header: true },
+                ],
+                ...issueRows.map((r) => ["Issue", `#${r.number}`, r.assignees, String(r.ageDays), r.action]),
+                ...prRows.map((r) => ["PR", `#${r.number}`, r.author, String(r.idleDays), r.action]),
+              ])
+              .write();

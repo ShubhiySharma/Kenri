@@ -67,7 +67,7 @@ for (const status of [401, 200]) {
           const url = new URL(input);
           assert.equal(url.origin, "https://kenri.example");
           assert.equal(options.redirect, "error");
-          if (url.pathname === "/workspace/") return new Response("<h1>Your dashboard</h1>");
+          if (url.pathname === "/workspace/") return new Response("<title>Workspace dashboard | Kenri</title>");
           assert.equal(options.headers.apikey, "sb_publishable_fixture");
           if (url.pathname.endsWith("/workspace_live_programs")) return Response.json([]);
           assert.ok(["/workspace_proposals", "/workspace_saved_programs"].some((route) => url.pathname.endsWith(route)));

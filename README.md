@@ -109,7 +109,7 @@ For production static builds (`pnpm --dir apps/web build`) and Vercel deployment
 | --- | --- |
 | [`apps/web`](apps/web) | Next.js 16 static portal, `/programs/detail` Go WASM checker, and `/workspace` |
 | [`packages/engine`](packages/engine) | Go K3 evaluator, conformance fixtures, and WASM bridge |
-| [`supabase`](supabase) | PostgreSQL migrations, RLS policies, GOV.UK staging helper, and policy test suite |
+| [`supabase`](supabase) | PostgreSQL migrations, RLS policies, source staging helpers, and policy test suite |
 | [`rulepacks`](rulepacks) | Versioned YAML rulepacks, fixtures, and `checks.json` sources |
 | [`tools`](tools) | `rulepack-lint`, `rulepack-test --mutate`, `rulepack-diff`, `bundle`, and `scheme-scaffold` |
 | [`apps/monitor`](apps/monitor), [`apps/api`](apps/api), [`apps/worker-packet`](apps/worker-packet) | Freshness/source-diff monitoring, optional Go API, and packet/consent primitives |
@@ -123,7 +123,7 @@ We welcome global contributors through **Winter of Code Social (WOCS) 2026** and
 
 1. **Star** [`SynthReaper/Kenri`](https://github.com/SynthReaper/Kenri) first.
 2. Pick an unassigned open issue tagged `wocs` + `status/ready` (or [`good first issue`](https://github.com/SynthReaper/Kenri/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)) and comment `/claim` (max **2 open assigned issues** at a time; use `/unclaim` to release or `/status` to check your quota).
-3. Inactive automated `/claim` assignments receive a reminder at **7 days** and expire after **10 days** without a linked PR.
+3. Inactive automated `/claim` assignments receive a check-in reminder at **3 days** and expire after **5 days** without a linked open PR (reviewed PRs inactive for **5+ days** are closed automatically, and unmerged closed PRs unassign linked issues).
 4. Open your PR with `Closes #<issue>` in the description. Automated CI applies `type/*`, `area/*`, `ai-assisted`, `wocs`, and `level 1`/`2`/`3` labels and runs `verify` + `wocs-guard`.
 5. **AI Policy:** AI-assisted contributions are allowed with restrictions and **mandatory human maintainer review**. Disclose AI use in the PR template and be able to explain every line.
 

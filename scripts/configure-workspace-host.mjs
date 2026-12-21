@@ -33,7 +33,7 @@ if (WORKSPACE_ENABLED === "true") {
     "rest/v1/rpc/workspace_save_spec", "rest/v1/rpc/workspace_bulk_submit",
     "rest/v1/rpc/workspace_transition", "rest/v1/rpc/workspace_set_role",
     "rest/v1/rpc/workspace_claim_import", "rest/v1/rpc/workspace_update_profile",
-    "rest/v1/rpc/workspace_queue_counts", "rest/v1/workspace_saved_programs",
+    "rest/v1/rpc/workspace_queue_counts", "rest/v1/rpc/workspace_editorial_summary", "rest/v1/workspace_saved_programs",
     "rest/v1/rpc/workspace_start_contributing",
     "rest/v1/rpc/search_live_programs",
   ];

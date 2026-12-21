@@ -157,3 +157,66 @@ test("catalog search rejects malformed RPC responses", async (context) => {
     /Unexpected catalog response/,
   );
 });
+
+test("catalog search exposes cached-response provenance and can force a network refresh", async (context) => {
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY =
+    "sb_publishable_fixture";
+
+  const { searchLivePrograms } =
+    await import("../src/lib/cloud-programs.ts");
+  const fixture = {
+    programs: [],
+    total_count: 0,
+    catalog_count: 0,
+    facets: { regions: [], categories: [] },
+    has_more: false,
+    next_cursor: null,
+  };
+  const requests = context.mock.method(
+    globalThis,
+    "fetch",
+    async (_input, options) => {
+      if (options.headers["X-Kenri-Cache-Mode"] === "refresh") {
+        return Response.json(fixture);
+      }
+      return Response.json(fixture, {
+        headers: { "X-Kenri-Cache": "hit" },
+      });
+    },
+  );
+
+  const cached = await searchLivePrograms();
+  assert.equal(cached.fromCache, true);
+
+  const refreshed = await searchLivePrograms({}, undefined, {
+    refresh: true,
+  });
+  assert.equal(refreshed.fromCache, undefined);
+  assert.equal(
+    requests.mock.calls[1].arguments[1].headers["X-Kenri-Cache-Mode"],
+    "refresh",
+  );
+});
+
+test("program detail URL preserves the catalog return filters", async () => {
+  const { programDetailHref, catalogReturnHref } =
+    await import("../src/lib/cloud-programs.ts");
+
+  const returnTo = catalogReturnHref({
+    query: "scholarship",
+    region: "Karnataka",
+    category: "Education",
+    checksOnly: true,
+  });
+
+  const detailUrl = new URL(
+    programDetailHref("program-123", returnTo),
+    "https://kenri.example",
+  );
+
+  assert.equal(detailUrl.searchParams.get("id"), "program-123");
+  assert.equal(
+    detailUrl.searchParams.get("returnTo"),
+    "/?q=scholarship&region=Karnataka&support=Education&private=1#browse",
+  );
+});

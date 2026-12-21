@@ -21,7 +21,7 @@ if (!process.argv.includes("--check-config")) {
       fetchRoute("/workspace-api/rest/v1/workspace_proposals?select=id&limit=1", headers),
       fetchRoute("/workspace-api/rest/v1/workspace_saved_programs?select=program_key&limit=1", headers),
     ]);
-    if (!dashboard.ok || !(await dashboard.text()).includes("Your dashboard")) {
+    if (!dashboard.ok || !(await dashboard.text()).includes("Workspace dashboard")) {
       throw new Error("The production workspace page is unavailable.");
     }
     if (!publicListings.ok || !Array.isArray(await publicListings.json().catch(() => null))) {

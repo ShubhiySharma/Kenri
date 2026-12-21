@@ -15,6 +15,7 @@ const (
 	tokEOF tokKind = iota
 	tokIdent
 	tokInt
+	tokDecimal
 	tokString
 	tokBool
 	tokOp
@@ -101,12 +102,26 @@ func tokenize(src string) ([]token, error) {
 			toks = append(toks, token{kind: tokString, val: src[start:i]})
 			i++
 		default:
-			if unicode.IsDigit(rune(ch)) {
+			if unicode.IsDigit(rune(ch)) || (ch == '.' && i+1 < len(src) && unicode.IsDigit(rune(src[i+1]))) {
 				start := i
 				for i < len(src) && unicode.IsDigit(rune(src[i])) {
 					i++
 				}
-				toks = append(toks, token{kind: tokInt, val: src[start:i]})
+				kind := tokInt
+				if i < len(src) && src[i] == '.' {
+					kind = tokDecimal
+					i++
+					if i >= len(src) || !unicode.IsDigit(rune(src[i])) {
+						return nil, fmt.Errorf("malformed decimal literal %q: digits required after '.'", src[start:i])
+					}
+					for i < len(src) && unicode.IsDigit(rune(src[i])) {
+						i++
+					}
+				}
+				if i < len(src) && (src[i] == '.' || unicode.IsLetter(rune(src[i])) || src[i] == '_') {
+					return nil, fmt.Errorf("malformed numeric literal near %q", src[start:i+1])
+				}
+				toks = append(toks, token{kind: kind, val: src[start:i]})
 			} else if unicode.IsLetter(rune(ch)) || ch == '_' {
 				start := i
 				for i < len(src) && (unicode.IsLetter(rune(src[i])) || unicode.IsDigit(rune(src[i])) || src[i] == '_' || src[i] == '.') {
@@ -243,19 +258,39 @@ func (p *parser) parseAdd(depth int) (*exprNode, error) {
 }
 
 func (p *parser) parseMul(depth int) (*exprNode, error) {
-	left, err := p.parsePrimary(depth + 1)
+	left, err := p.parseUnary(depth + 1)
 	if err != nil {
 		return nil, err
 	}
 	for p.peek().kind == tokOp && (p.peek().val == "*" || p.peek().val == "/") {
 		op := p.next().val
-		right, err := p.parsePrimary(depth + 1)
+		right, err := p.parseUnary(depth + 1)
 		if err != nil {
 			return nil, err
 		}
 		left = &exprNode{kind: nodeBinary, op: op, left: left, right: right}
 	}
 	return left, nil
+}
+
+// parseUnary handles prefix minus (and plus) so -5, -income_offset and
+// -(a - b) work anywhere a primary does, binding tighter than * and /.
+func (p *parser) parseUnary(depth int) (*exprNode, error) {
+	if depth > maxExprDepth {
+		return nil, fmt.Errorf("expression exceeds max depth %d", maxExprDepth)
+	}
+	if p.peek().kind == tokOp && (p.peek().val == "-" || p.peek().val == "+") {
+		op := p.next().val
+		operand, err := p.parseUnary(depth + 1)
+		if err != nil {
+			return nil, err
+		}
+		if op == "+" {
+			return operand, nil
+		}
+		return &exprNode{kind: nodeUnary, op: "-", left: operand}, nil
+	}
+	return p.parsePrimary(depth + 1)
 }
 
 func (p *parser) parsePrimary(depth int) (*exprNode, error) {
@@ -269,6 +304,13 @@ func (p *parser) parsePrimary(depth int) (*exprNode, error) {
 		if err != nil {
 			return nil, err
 		}
+		return &exprNode{kind: nodeLit, val: v}, nil
+	case tokDecimal:
+		v, err := ParseDecimal(t.val)
+		if err != nil {
+			return nil, err
+		}
+		// Keep Decimal even for 3.0 so 1.0 / 4 stays decimal division.
 		return &exprNode{kind: nodeLit, val: v}, nil
 	case tokString:
 		return &exprNode{kind: nodeLit, val: t.val}, nil

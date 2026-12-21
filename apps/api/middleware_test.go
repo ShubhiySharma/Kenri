@@ -272,6 +272,9 @@ func TestMiddlewareLogsActualStatus(t *testing.T) {
 				tc.path,
 				strings.NewReader(tc.body),
 			)
+			if tc.method == http.MethodPost {
+				req.Header.Set("Content-Type", "application/json")
+			}
 
 			rec := httptest.NewRecorder()
 
@@ -361,79 +364,49 @@ func TestMiddlewareConcurrentLogging(t *testing.T) {
 		}
 	}
 }
-func TestMiddlewareLogsAbortedRequests(t *testing.T) {
-	cases := []struct {
-		name   string
-		status int
-		want   string
-	}{
-		{
-			name:   "panic before response",
-			status: 0,
-			want:   "status=0 ",
-		},
-		{
-			name:   "panic after response",
-			status: http.StatusAccepted,
-			want:   "status=202 ",
-		},
-	}
 
+// Panics are recovered into a safe JSON 500 (#228) instead of propagating;
+// a response already committed keeps its status. Panic details never leak
+// into the body or the structured log.
+func TestMiddlewareRecoversPanics(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		wantCode   int
+		wantLogged string
+	}{
+		{name: "panic before response", status: 0, wantCode: http.StatusInternalServerError, wantLogged: "status=500 "},
+		{name: "panic after response", status: http.StatusAccepted, wantCode: http.StatusAccepted, wantLogged: "status=202 "},
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
-
+			metrics := &Metrics{}
 			handler := WrapWithMiddleware(
-				http.HandlerFunc(
-					func(w http.ResponseWriter, r *http.Request) {
-						if tc.status != 0 {
-							w.WriteHeader(tc.status)
-						}
-
-						panic("test panic")
-					},
-				),
-				nil,
-				&Metrics{},
-				&logs,
-			)
-
-			req := httptest.NewRequest(
-				http.MethodGet,
-				"/v1/schemes",
-				nil,
-			)
-
-			rec := httptest.NewRecorder()
-
-			func() {
-				defer func() {
-					if recover() == nil {
-						t.Error("expected handler panic to propagate")
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if tc.status != 0 {
+						w.WriteHeader(tc.status)
 					}
-				}()
-
-				handler.ServeHTTP(rec, req)
-			}()
-
-			output := logs.String()
-
-			if !strings.Contains(output, tc.want) {
-				t.Errorf(
-					"unexpected logged status: %s",
-					output,
-				)
+					panic("test panic secret")
+				}),
+				nil, metrics, &logs,
+			)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/schemes", nil))
+			if rec.Code != tc.wantCode {
+				t.Fatalf("code = %d, want %d (body %s)", rec.Code, tc.wantCode, rec.Body.String())
 			}
-
-			if !strings.Contains(output, "outcome=aborted") {
-				t.Errorf(
-					"aborted outcome missing: %s",
-					output,
-				)
+			if strings.Contains(rec.Body.String(), "test panic") || strings.Contains(logs.String(), "test panic") {
+				t.Error("panic details must not leak into body or logs")
 			}
-
-			if strings.Contains(output, "test panic") {
-				t.Error("panic details must not appear in structured logs")
+			if tc.status == 0 && !strings.Contains(rec.Body.String(), "internal_error") {
+				t.Errorf("expected safe internal_error body, got %s", rec.Body.String())
+			}
+			if !strings.Contains(logs.String(), tc.wantLogged) {
+				t.Errorf("unexpected logged status: %s", logs.String())
+			}
+			if metrics.Panics.Load() != 1 {
+				t.Errorf("panics metric = %d, want 1", metrics.Panics.Load())
 			}
 		})
 	}
@@ -470,5 +443,89 @@ func TestMiddlewareLogsImplicitSuccess(t *testing.T) {
 
 	if strings.Contains(output, "outcome=aborted") {
 		t.Error("normal completion must not be marked aborted")
+	}
+}
+
+func TestRateLimitHeadersAndBoundedBuckets(t *testing.T) {
+	rl := NewRateLimiter(2)
+	rl.maxBuckets = 2
+	handler := WrapWithMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}), rl, &Metrics{}, nil)
+	do := func(ip string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/v1/schemes", nil)
+		req.RemoteAddr = ip + ":1234"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := do("10.0.0.1")
+	if rec.Header().Get("X-RateLimit-Limit") != "2" || rec.Header().Get("X-RateLimit-Remaining") != "1" || rec.Header().Get("X-RateLimit-Reset") == "" {
+		t.Fatalf("missing rate-limit headers: %v", rec.Header())
+	}
+	do("10.0.0.2")
+	if rec := do("10.0.0.3"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("bucket bound: new client got %d, want 429", rec.Code)
+	}
+	if len(rl.buckets) > 2 {
+		t.Fatalf("buckets grew past bound: %d", len(rl.buckets))
+	}
+}
+
+func TestTrustedProxyClientIP(t *testing.T) {
+	trusted, err := ParseTrustedProxies("10.0.0.0/8, 192.168.1.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseTrustedProxies("not-a-cidr"); err == nil {
+		t.Fatal("invalid CIDR must error")
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "10.1.2.3:1234"
+	req.Header.Set("X-Forwarded-For", "203.0.113.9, 10.1.2.3")
+	if got := clientIPForRequest(req, trusted); got != "203.0.113.9" {
+		t.Fatalf("trusted proxy XFF: got %s", got)
+	}
+	req.RemoteAddr = "198.51.100.7:1234" // untrusted peer: header ignored
+	if got := clientIPForRequest(req, trusted); got != "198.51.100.7" {
+		t.Fatalf("untrusted peer must not spoof XFF: got %s", got)
+	}
+	if got := clientIPForRequest(req, nil); got != "198.51.100.7" {
+		t.Fatalf("nil trusted: got %s", got)
+	}
+}
+
+func TestRateLimitExemptions(t *testing.T) {
+	rl := NewRateLimiter(1)
+	handler := WrapWithMiddleware(NewMux("../../rulepacks"), rl, &Metrics{}, nil)
+
+	// Monitoring probes must not consume rate-limit quota.
+	for _, path := range []string{"/healthz", "/readyz", "/metrics"} {
+		for range 3 {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.RemoteAddr = "10.0.0.9:1234"
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s expected 200 (exempt), got %d", path, rec.Code)
+			}
+		}
+	}
+
+	// Ordinary API route is still limited to 1 request.
+	req1 := httptest.NewRequest(http.MethodGet, "/v1/schemes", nil)
+	req1.RemoteAddr = "10.0.0.9:1234"
+	rec1 := httptest.NewRecorder()
+	handler.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("first /v1/schemes expected 200, got %d", rec1.Code)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/v1/schemes", nil)
+	req2.RemoteAddr = "10.0.0.9:1234"
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusTooManyRequests {
+		t.Fatalf("second /v1/schemes expected 429, got %d", rec2.Code)
 	}
 }

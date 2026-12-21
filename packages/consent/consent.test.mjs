@@ -4,7 +4,14 @@ import { encryptVault, decryptVault } from './vault.mjs';
 import { generateReceiptKeyPair, signReceipt, verifyReceipt } from './receipts.mjs';
 import { looksLikeNationalId } from './guard.mjs';
 import { MockClaimProvider, computeDecisionAssurance } from './claims.mjs';
-import { generateECDHKeyPair, encryptForRecipient, decryptFromSender } from './sharing.mjs';
+import {
+  generateECDHKeyPair,
+  encryptForRecipient,
+  decryptFromSender,
+  exportECDHPublicKeyJwk,
+  importECDHPublicKeyJwk,
+  SHARING_ALG,
+} from './sharing.mjs';
 
 test('vault AES-256-GCM encrypt/decrypt roundtrip and wrong-passphrase rejection', async () => {
   const profile = { dob: '2007-01-01', annual_family_income: 500000 };
@@ -49,11 +56,206 @@ test('MockClaimProvider verifies receipt and computeDecisionAssurance uses weake
   assert.equal(computeDecisionAssurance(['issuer_verified', 'self_declared']), 'self_declared');
 });
 
-test('ECDH P-256 + AES-GCM recipient-bound receipt sharing', async () => {
-  const sender = await generateECDHKeyPair();
+test('ephemeral-static ECDH P-256 + AAD recipient-bound receipt sharing', async () => {
   const recipient = await generateECDHKeyPair();
+  const otherRecipient = await generateECDHKeyPair();
   const receipt = { purpose: 'share', scope: ['dob'], recipient: 'ngo-1' };
-  const env = await encryptForRecipient(sender.privateKey, recipient.publicKey, receipt);
-  const dec = await decryptFromSender(recipient.privateKey, sender.publicKey, env);
-  assert.deepEqual(dec, receipt);
+
+  const env1 = await encryptForRecipient(recipient.publicKey, receipt);
+  const env2 = await encryptForRecipient(recipient.publicKey, receipt);
+
+  assert.equal(env1.alg, SHARING_ALG);
+  assert.ok(env1.ephemeral_public_key);
+  assert.equal('d' in env1.ephemeral_public_key, false);
+
+  // Forward secrecy: fresh ephemeral keypair and ciphertext per encryption.
+  assert.notDeepEqual(env1.ephemeral_public_key, env2.ephemeral_public_key);
+  assert.notEqual(env1.ciphertext, env2.ciphertext);
+  assert.notEqual(env1.salt, env2.salt);
+  assert.notEqual(env1.iv, env2.iv);
+
+  assert.deepEqual(await decryptFromSender(recipient.privateKey, recipient.publicKey, env1), receipt);
+  assert.deepEqual(await decryptFromSender(recipient.privateKey, recipient.publicKey, env2), receipt);
+
+  // Unsupported algorithm.
+  await assert.rejects(
+    () => decryptFromSender(recipient.privateKey, recipient.publicKey, { ...env1, alg: 'AES-128-CBC' }),
+    /Unsupported sharing envelope algorithm/,
+  );
+
+  // AAD / recipient binding tampering.
+  await assert.rejects(
+    () => decryptFromSender(otherRecipient.privateKey, otherRecipient.publicKey, env1),
+  );
+  await assert.rejects(
+    () => decryptFromSender(recipient.privateKey, otherRecipient.publicKey, env1),
+  );
+
+  // Tampered salt, IV, ciphertext.
+  const badSalt = btoa(String.fromCharCode(...new Uint8Array(16).fill(1)));
+  await assert.rejects(
+    () => decryptFromSender(recipient.privateKey, recipient.publicKey, { ...env1, salt: badSalt }),
+  );
+  const badIv = btoa(String.fromCharCode(...new Uint8Array(12).fill(2)));
+  await assert.rejects(
+    () => decryptFromSender(recipient.privateKey, recipient.publicKey, { ...env1, iv: badIv }),
+  );
+  await assert.rejects(
+    () => decryptFromSender(recipient.privateKey, recipient.publicKey, { ...env1, ciphertext: btoa('corrupted') }),
+  );
+
+  // Malformed binary field lengths and invalid base64.
+  await assert.rejects(
+    () => decryptFromSender(recipient.privateKey, recipient.publicKey, { ...env1, salt: btoa('short') }),
+    /Invalid salt length/,
+  );
+  await assert.rejects(
+    () => decryptFromSender(recipient.privateKey, recipient.publicKey, { ...env1, salt: btoa('x'.repeat(17)) }),
+    /Invalid salt length/,
+  );
+  await assert.rejects(
+    () => decryptFromSender(recipient.privateKey, recipient.publicKey, { ...env1, iv: btoa('short') }),
+    /Invalid iv length/,
+  );
+  await assert.rejects(
+    () => decryptFromSender(recipient.privateKey, recipient.publicKey, { ...env1, iv: btoa('x'.repeat(13)) }),
+    /Invalid iv length/,
+  );
+  await assert.rejects(
+    () => decryptFromSender(recipient.privateKey, recipient.publicKey, { ...env1, salt: '!!!bad!!!' }),
+    /Invalid base64/,
+  );
+  await assert.rejects(
+    () => decryptFromSender(recipient.privateKey, recipient.publicKey, { ...env1, salt: undefined }),
+    /Missing or invalid salt/,
+  );
+  await assert.rejects(
+    () => decryptFromSender(recipient.privateKey, recipient.publicKey, { ...env1, iv: undefined }),
+    /Missing or invalid iv/,
+  );
+
+  // Invalid ephemeral public key / wrong curve / private key rejected.
+  await assert.rejects(
+    () => decryptFromSender(recipient.privateKey, recipient.publicKey, { ...env1, ephemeral_public_key: { kty: 'EC', crv: 'P-384', x: 'a', y: 'b' } }),
+    /Unsupported ECDH key type or curve/,
+  );
+  await assert.rejects(
+    () => importECDHPublicKeyJwk({ kty: 'EC', crv: 'P-256', x: 'a', y: 'b', d: 'secret' }),
+    /Refusing to import a private key/,
+  );
+  const exported = await exportECDHPublicKeyJwk(recipient.publicKey);
+  const reimported = await importECDHPublicKeyJwk(exported);
+  assert.equal(reimported.algorithm.namedCurve, 'P-256');
+});
+
+test('nested receipt payloads preserve canonical keys and detect nested tampering', async () => {
+  const kp = await generateReceiptKeyPair();
+  const payload = {
+    purpose: 'eligibility-check',
+    recipient: 'local-wasm',
+    evidence: {
+      scheme: 'pm-scholarship',
+      nested: { zKey: 10, aKey: 'valid' },
+      tags: ['income', 'residency'],
+    },
+    issued_at: '2026-12-09T00:00:00Z',
+  };
+  const receipt = await signReceipt(kp.privateKey, payload);
+  assert.equal(await verifyReceipt(kp.publicKey, receipt), true);
+
+  // Reordered nested object keys must still verify
+  const reordered = {
+    ...receipt,
+    payload: {
+      ...payload,
+      evidence: {
+        tags: ['income', 'residency'],
+        nested: { aKey: 'valid', zKey: 10 },
+        scheme: 'pm-scholarship',
+      },
+    },
+  };
+  assert.equal(await verifyReceipt(kp.publicKey, reordered), true);
+
+  // Tampering a nested field must fail verification
+  const tampered = {
+    ...receipt,
+    payload: {
+      ...payload,
+      evidence: {
+        ...payload.evidence,
+        nested: { zKey: 99, aKey: 'valid' },
+      },
+    },
+  };
+  assert.equal(await verifyReceipt(kp.publicKey, tampered), false);
+});
+
+test('vault, receipts, and sharing execute without global Buffer', async () => {
+  const originalBuffer = globalThis.Buffer;
+  globalThis.Buffer = undefined;
+  try {
+    const profile = { dob: '2007-01-01', meta: { verified: true } };
+    const vaultEnv = await encryptVault('buffer-free-passphrase', profile, 600_000);
+    assert.deepEqual(await decryptVault('buffer-free-passphrase', vaultEnv), profile);
+
+    const kp = await generateReceiptKeyPair();
+    const signed = await signReceipt(kp.privateKey, { purpose: 'browser-test', nested: { ok: true } });
+    assert.equal(await verifyReceipt(kp.publicKey, signed), true);
+
+    const recipient = await generateECDHKeyPair();
+    const sharedEnv = await encryptForRecipient(recipient.publicKey, signed);
+    assert.deepEqual(await decryptFromSender(recipient.privateKey, recipient.publicKey, sharedEnv), signed);
+  } finally {
+    globalThis.Buffer = originalBuffer;
+  }
+});
+
+test('receipts preserve own __proto__ properties in canonical signature', async () => {
+  const kp = await generateReceiptKeyPair();
+  const payload = JSON.parse('{"__proto__":{"purpose":"allowed"},"purpose":"x"}');
+  const receipt = await signReceipt(kp.privateKey, payload);
+  assert.equal(await verifyReceipt(kp.publicKey, receipt), true);
+
+  const tampered = {
+    ...receipt,
+    payload: JSON.parse('{"__proto__":{"purpose":"tampered"},"purpose":"x"}'),
+  };
+  assert.equal(await verifyReceipt(kp.publicKey, tampered), false);
+});
+
+test('verifyReceipt returns false on a malformed base64 signature instead of throwing', async () => {
+  const kp = await generateReceiptKeyPair();
+  const receipt = await signReceipt(kp.privateKey, { scope: ['dob'], issued_at: '2026-12-02T00:00:00Z' });
+  assert.equal(await verifyReceipt(kp.publicKey, { ...receipt, signature: '!!!not-base64!!!' }), false);
+});
+
+test('MockClaimProvider rejects expired receipts and out-of-scope fields', async () => {
+  const kp = await generateReceiptKeyPair();
+  const provider = new MockClaimProvider();
+  const expired = await signReceipt(kp.privateKey, {
+    scope: ['annual_family_income'],
+    issued_at: '2020-01-01T00:00:00Z',
+    expires_at: '2020-06-01T00:00:00Z',
+  });
+  await assert.rejects(
+    () => provider.request(['annual_family_income'], expired, kp.publicKey, {}),
+    /expired/,
+  );
+  const receipt = await signReceipt(kp.privateKey, {
+    scope: ['annual_family_income'],
+    issued_at: '2026-12-02T00:00:00Z',
+    expires_at: '2999-01-01T00:00:00Z',
+  });
+  await assert.rejects(
+    () => provider.request(['bank_account'], receipt, kp.publicKey, {}),
+    /outside consent scope/,
+  );
+});
+
+test('national identifier guard ignores 9-digit numbers SSA never issues', () => {
+  for (const s of ['000123456', '666123456', '900123456', '123006789', '123450000']) {
+    assert.equal(looksLikeNationalId(s), null, s);
+  }
+  assert.equal(looksLikeNationalId('123456789'), 'US_SSN');
 });

@@ -10,7 +10,7 @@ If a future optional feature saves a profile across sessions or shares selected 
 
 ## Decision
 
-Use WebCrypto primitives. For passphrase encryption, derive a non-extractable AES-256 key with PBKDF2-HMAC-SHA256 and at least 600,000 iterations. Use a fresh nonce for AES-GCM encryption and retain the KDF metadata with the ciphertext. Use ECDSA P-256 for signing consent receipts.
+Use WebCrypto primitives. For passphrase encryption, derive a non-extractable AES-256 key with PBKDF2-HMAC-SHA256 and at least 600,000 iterations. Use a fresh nonce for AES-GCM encryption and retain the KDF metadata with the ciphertext. Use ECDSA P-256 with recursive canonical JSON serialization for signing consent receipts, and ECDH P-256 with HKDF-SHA256 (`kenri-receipt-sharing-v1` + 16-byte random salt) and AES-256-GCM (`ECDH-P256+HKDF-SHA256+AES-256-GCM`) for recipient-bound receipt sharing.
 
 ## Alternatives considered
 
@@ -19,6 +19,8 @@ Storing ordinary JSON is simple but leaves profile fields readable whenever the 
 ## Consequences
 
 Before integrating persistence, define key lifetime, passphrase recovery behavior, deletion and cross-browser compatibility. A receipt attests to signed data from the corresponding key. A separate source must establish the truth of a claim. Receipt serialization and trust decisions matter as much as the signing algorithm.
+
+**Breaking format migration:** Legacy sharing envelopes (`ECDH-P256+AES-256-GCM` without HKDF salt) are rejected, and receipts with nested objects signed under the earlier top-level-key `JSON.stringify` replacer produce different canonical bytes. Callers must re-encrypt sharing envelopes and reissue affected receipts before upgrading; do not fall back to the old serializer because it omitted nested payload data.
 
 ## Implementation and verification
 

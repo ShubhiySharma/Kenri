@@ -143,5 +143,5 @@ jobs:
               owner,
               repo,
               issue_number: issueNumber,
-              body: `Assigned to @${actor} (${openIssuesOnly.length + 1}/2 open issues used; <!-- kenri-auto-claim -->).\n\n- Link this issue with \`Closes #${issueNumber}\` in your PR description and run \`node scripts/verify.mjs\`.\n- Inactive assignments receive a reminder at **7 days** and expire after **10 days** if no linked PR is opened.\n- Need to step back? Comment \`/unclaim\` anytime.`
+              body: `Assigned to @${actor} (${openIssuesOnly.length + 1}/2 open issues used; <!-- kenri-auto-claim -->).\n\n- Link this issue with \`Closes #${issueNumber}\` in your PR description and run \`node scripts/verify.mjs\`.\n- Inactive assignments receive a reminder at **3 days** and expire after **5 days** if no linked PR is opened.\n- Need to step back? Comment \`/unclaim\` anytime.`
             });

@@ -1,0 +1,50 @@
+name: Monitor live program freshness
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "15 4 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: monitor-live-programs
+  cancel-in-progress: false
+
+env:
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  check-live-programs:
+    if: ${{ github.ref == 'refs/heads/main' && vars.WORKSPACE_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    env:
+      SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+      MONITOR_ALLOWED_HOSTS: ${{ vars.MONITOR_ALLOWED_HOSTS }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.23"
+      - name: Check live programs for review_by and source changes
+        shell: bash
+        run: |
+          set -o pipefail
+          status=0
+          {
+            echo "## Live program freshness monitor"
+            echo ""
+            echo '~~~text'
+            if [ -n "$MONITOR_ALLOWED_HOSTS" ]; then
+              go run ./apps/monitor/cmd/monitor --live --allowed-hosts "$MONITOR_ALLOWED_HOSTS" || status=$?
+            else
+              go run ./apps/monitor/cmd/monitor || status=$?
+            fi
+            echo '~~~'
+            exit "$status"
+          } | tee -a "$GITHUB_STEP_SUMMARY"

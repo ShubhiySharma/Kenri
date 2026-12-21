@@ -5,6 +5,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,6 +16,26 @@ import (
 type Metrics struct {
 	TotalRequests atomic.Int64
 	RateLimited   atomic.Int64
+	Panics        atomic.Int64
+}
+
+// Render returns payload-free Prometheus text exposition for /metrics.
+func (m *Metrics) Render() string {
+	if m == nil {
+		m = &Metrics{}
+	}
+	return fmt.Sprintf(
+		"# HELP kenri_http_requests_total Total HTTP requests received.\n"+
+			"# TYPE kenri_http_requests_total counter\n"+
+			"kenri_http_requests_total %d\n"+
+			"# HELP kenri_http_rate_limited_total Requests rejected by the rate limiter.\n"+
+			"# TYPE kenri_http_rate_limited_total counter\n"+
+			"kenri_http_rate_limited_total %d\n"+
+			"# HELP kenri_http_panics_total Handler panics recovered by middleware.\n"+
+			"# TYPE kenri_http_panics_total counter\n"+
+			"kenri_http_panics_total %d\n",
+		m.TotalRequests.Load(), m.RateLimited.Load(), m.Panics.Load(),
+	)
 }
 
 // RateLimiter implements a simple per-IP token bucket (#63).
@@ -33,7 +55,11 @@ type RateLimiter struct {
 	window      time.Duration
 	now         func() time.Time
 	nextCleanup time.Time
+	maxBuckets  int
 }
+
+// DefaultMaxRateLimitBuckets bounds limiter memory under IP churn.
+const DefaultMaxRateLimitBuckets = 10000
 
 func NewRateLimiter(limit int) *RateLimiter {
 	return NewRateLimiterWithWindow(
@@ -51,14 +77,22 @@ func NewRateLimiterWithWindow(
 	}
 
 	return &RateLimiter{
-		buckets: make(map[string]rateLimitBucket),
-		limit:   limit,
-		window:  window,
-		now:     time.Now,
+		buckets:    make(map[string]rateLimitBucket),
+		limit:      limit,
+		window:     window,
+		now:        time.Now,
+		maxBuckets: DefaultMaxRateLimitBuckets,
 	}
 }
 
 func (rl *RateLimiter) Allow(ip string) bool {
+	allowed, _, _ := rl.AllowWithInfo(ip)
+	return allowed
+}
+
+// AllowWithInfo reports whether the request is allowed plus the remaining
+// quota and seconds until the caller's window resets, for X-RateLimit-*.
+func (rl *RateLimiter) AllowWithInfo(ip string) (allowed bool, remaining int, resetSeconds int) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
@@ -71,31 +105,105 @@ func (rl *RateLimiter) Allow(ip string) bool {
 				delete(rl.buckets, key)
 			}
 		}
-
 		rl.nextCleanup = now.Add(rl.window)
 	}
 
 	if rl.limit <= 0 {
-		return false
+		return false, 0, int(rl.window.Seconds())
 	}
 
 	bucket, exists := rl.buckets[ip]
-
-	// Start a new window when necessary.
 	if !exists || !now.Before(bucket.expiresAt) {
-		bucket = rateLimitBucket{
-			expiresAt: now.Add(rl.window),
+		if !exists && rl.maxBuckets > 0 && len(rl.buckets) >= rl.maxBuckets {
+			// Bound memory: sweep expired buckets once, then fail closed
+			// for brand-new clients rather than growing without limit.
+			for key, b := range rl.buckets {
+				if !now.Before(b.expiresAt) {
+					delete(rl.buckets, key)
+				}
+			}
+			if len(rl.buckets) >= rl.maxBuckets {
+				return false, 0, int(rl.window.Seconds())
+			}
 		}
+		bucket = rateLimitBucket{expiresAt: now.Add(rl.window)}
 	}
 
+	reset := int(bucket.expiresAt.Sub(now).Seconds())
+	if reset < 0 {
+		reset = 0
+	}
 	if bucket.count >= rl.limit {
-		return false
+		rl.buckets[ip] = bucket
+		return false, 0, reset
 	}
 
 	bucket.count++
 	rl.buckets[ip] = bucket
+	return true, rl.limit - bucket.count, reset
+}
 
-	return true
+// TrustedProxies holds CIDRs whose X-Forwarded-For header may be trusted.
+type TrustedProxies struct {
+	nets []*net.IPNet
+}
+
+// ParseTrustedProxies parses a comma-separated CIDR list (bare IPs are
+// treated as /32 or /128). Empty input means trust nobody.
+func ParseTrustedProxies(spec string) (*TrustedProxies, error) {
+	tp := &TrustedProxies{}
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if !strings.Contains(part, "/") {
+			if ip := net.ParseIP(part); ip != nil {
+				if ip.To4() != nil {
+					part += "/32"
+				} else {
+					part += "/128"
+				}
+			}
+		}
+		_, network, err := net.ParseCIDR(part)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted proxy CIDR %q: %w", part, err)
+		}
+		tp.nets = append(tp.nets, network)
+	}
+	return tp, nil
+}
+
+func (tp *TrustedProxies) trusts(ip string) bool {
+	if tp == nil {
+		return false
+	}
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return false
+	}
+	for _, network := range tp.nets {
+		if network.Contains(parsed) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientIPForRequest returns the peer IP, honouring X-Forwarded-For only
+// when the direct peer is a configured trusted proxy.
+func clientIPForRequest(r *http.Request, trusted *TrustedProxies) string {
+	peer := clientIP(r.RemoteAddr)
+	if trusted.trusts(peer) {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			first := strings.TrimSpace(strings.Split(xff, ",")[0])
+			if ip := net.ParseIP(first); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	return peer
 }
 
 // clientIP extracts the network peer IP without its port.
@@ -126,6 +234,18 @@ func WrapWithMiddleware(
 	rl *RateLimiter,
 	m *Metrics,
 	logWriter io.Writer,
+) http.Handler {
+	return WrapWithMiddlewareOptions(next, rl, m, logWriter, nil)
+}
+
+// WrapWithMiddlewareOptions is WrapWithMiddleware plus trusted-proxy
+// handling for client IP extraction.
+func WrapWithMiddlewareOptions(
+	next http.Handler,
+	rl *RateLimiter,
+	m *Metrics,
+	logWriter io.Writer,
+	trusted *TrustedProxies,
 ) http.Handler {
 	var logMu sync.Mutex
 
@@ -173,31 +293,51 @@ func WrapWithMiddleware(
 				_, _ = fmt.Fprintln(logWriter, line)
 			}()
 
-			if rl != nil && !rl.Allow(clientIP(r.RemoteAddr)) {
-				if m != nil {
-					m.RateLimited.Add(1)
+			// Recover handler panics into a safe JSON 500. Registered after
+			// the logging defer so it runs first and the log sees status 500.
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					if m != nil {
+						m.Panics.Add(1)
+					}
+					if !recorder.wroteHeader {
+						writeError(recorder, http.StatusInternalServerError, "internal_error", "internal server error")
+					}
+					completed = true
 				}
+			}()
 
-				seconds := rl.window / time.Second
+			if rl != nil && !isRateLimitExempt(r.URL.Path) {
+				allowed, remaining, reset := rl.AllowWithInfo(clientIPForRequest(r, trusted))
+				recorder.Header().Set("X-RateLimit-Limit", strconv.Itoa(rl.limit))
+				recorder.Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
+				recorder.Header().Set("X-RateLimit-Reset", strconv.Itoa(reset))
+				if !allowed {
+					if m != nil {
+						m.RateLimited.Add(1)
+					}
 
-				if rl.window%time.Second != 0 {
-					seconds++
+					seconds := rl.window / time.Second
+
+					if rl.window%time.Second != 0 {
+						seconds++
+					}
+
+					recorder.Header().Set(
+						"Retry-After",
+						fmt.Sprintf("%d", seconds),
+					)
+
+					writeError(
+						recorder,
+						http.StatusTooManyRequests,
+						"rate_limited",
+						"too many requests",
+					)
+
+					completed = true
+					return
 				}
-
-				recorder.Header().Set(
-					"Retry-After",
-					fmt.Sprintf("%d", seconds),
-				)
-
-				writeError(
-					recorder,
-					http.StatusTooManyRequests,
-					"rate_limited",
-					"too many requests",
-				)
-
-				completed = true
-				return
 			}
 
 			next.ServeHTTP(recorder, r)
@@ -242,6 +382,15 @@ func (sr *statusRecorder) Write(data []byte) (int, error) {
 func (sr *statusRecorder) Unwrap() http.ResponseWriter {
 	return sr.ResponseWriter
 }
+func isRateLimitExempt(path string) bool {
+	switch path {
+	case "/healthz", "/readyz", "/metrics":
+		return true
+	default:
+		return false
+	}
+}
+
 func logRoute(r *http.Request) string {
 	switch r.Pattern {
 	case "GET /v1/schemes":
@@ -258,6 +407,15 @@ func logRoute(r *http.Request) string {
 
 	case "POST /v1/packets":
 		return "/v1/packets"
+
+	case "GET /healthz":
+		return "/healthz"
+
+	case "GET /readyz":
+		return "/readyz"
+
+	case "GET /metrics":
+		return "/metrics"
 
 	default:
 		return "unknown"

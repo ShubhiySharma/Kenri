@@ -1,0 +1,251 @@
+schema_version: 1
+id: za.sassa.child-support-grant
+version: 0.1.0
+status: draft
+jurisdiction: ZA
+authority: South African Social Security Agency
+effective:
+  from: 2026-12-16
+  to: null
+review_due: 2027-03-16
+sources:
+  - id: official
+    title: "Child support grant"
+    url: "https://www.gov.za/services/child-care-social-benefits/child-support-grant"
+    retrieved: 2026-12-16
+inputs:
+  - id: primary_caregiver
+    type: bool
+  - id: child_under_18
+    type: bool
+  - id: citizen_permanent_resident_or_refugee
+    type: bool
+  - id: caregiver_and_child_live_in_south_africa
+    type: bool
+  - id: child_not_in_state_institution
+    type: bool
+  - id: child_lives_with_caregiver
+    type: bool
+  - id: caregiver_not_paid_to_look_after_child
+    type: bool
+  - id: within_six_child_limit
+    type: bool
+  - id: income_within_means_test
+    type: bool
+criteria:
+  - id: caregiver
+    kind: require
+    when: "primary_caregiver"
+    source: official
+    clause: "How do you know if you qualify? (caregiver)"
+  - id: caregiver-status
+    kind: require
+    when: "citizen_permanent_resident_or_refugee"
+    source: official
+    clause: "How do you know if you qualify? (caregiver)"
+  - id: means-test
+    kind: require
+    when: "income_within_means_test"
+    source: official
+    clause: "How do you know if you qualify? (means test)"
+  - id: child-age
+    kind: require
+    when: "child_under_18"
+    source: official
+    clause: "The child must"
+  - id: not-in-institution
+    kind: require
+    when: "child_not_in_state_institution"
+    source: official
+    clause: "The child must"
+  - id: lives-with-caregiver
+    kind: require
+    when: "child_lives_with_caregiver"
+    source: official
+    clause: "The child must"
+  - id: unpaid-caregiver
+    kind: require
+    when: "caregiver_not_paid_to_look_after_child"
+    source: official
+    clause: "The child must"
+  - id: residence
+    kind: require
+    when: "caregiver_and_child_live_in_south_africa"
+    source: official
+    clause: "Both you and the child must live in South Africa"
+  - id: child-limit
+    kind: require
+    when: "within_six_child_limit"
+    source: official
+    clause: "Note: six-child limit for children who are not your biological or legally adopted children"
+tests:
+  - name: Caregiver meets the published conditions
+    as_of: 2026-12-16
+    given:
+      primary_caregiver: true
+      child_under_18: true
+      citizen_permanent_resident_or_refugee: true
+      caregiver_and_child_live_in_south_africa: true
+      child_not_in_state_institution: true
+      child_lives_with_caregiver: true
+      caregiver_not_paid_to_look_after_child: true
+      within_six_child_limit: true
+      income_within_means_test: true
+    expect: eligible
+  - name: Means test answer missing
+    as_of: 2026-12-16
+    given:
+      primary_caregiver: true
+      child_under_18: true
+      citizen_permanent_resident_or_refugee: true
+      caregiver_and_child_live_in_south_africa: true
+      child_not_in_state_institution: true
+      child_lives_with_caregiver: true
+      caregiver_not_paid_to_look_after_child: true
+      within_six_child_limit: true
+    expect: needs_info
+  - name: Unpaid-care answer missing
+    as_of: 2026-12-16
+    given:
+      primary_caregiver: true
+      child_under_18: true
+      citizen_permanent_resident_or_refugee: true
+      caregiver_and_child_live_in_south_africa: true
+      child_not_in_state_institution: true
+      child_lives_with_caregiver: true
+      within_six_child_limit: true
+      income_within_means_test: true
+    expect: needs_info
+  - name: Not the primary caregiver
+    as_of: 2026-12-16
+    given:
+      primary_caregiver: false
+      child_under_18: true
+      citizen_permanent_resident_or_refugee: true
+      caregiver_and_child_live_in_south_africa: true
+      child_not_in_state_institution: true
+      child_lives_with_caregiver: true
+      caregiver_not_paid_to_look_after_child: true
+      within_six_child_limit: true
+      income_within_means_test: true
+    expect: ineligible
+  - name: Child is 18 or older
+    as_of: 2026-12-16
+    given:
+      primary_caregiver: true
+      child_under_18: false
+      citizen_permanent_resident_or_refugee: true
+      caregiver_and_child_live_in_south_africa: true
+      child_not_in_state_institution: true
+      child_lives_with_caregiver: true
+      caregiver_not_paid_to_look_after_child: true
+      within_six_child_limit: true
+      income_within_means_test: true
+    expect: ineligible
+  - name: No qualifying citizenship or residence status
+    as_of: 2026-12-16
+    given:
+      primary_caregiver: true
+      child_under_18: true
+      citizen_permanent_resident_or_refugee: false
+      caregiver_and_child_live_in_south_africa: true
+      child_not_in_state_institution: true
+      child_lives_with_caregiver: true
+      caregiver_not_paid_to_look_after_child: true
+      within_six_child_limit: true
+      income_within_means_test: true
+    expect: ineligible
+  - name: Caregiver or child lives outside South Africa
+    as_of: 2026-12-16
+    given:
+      primary_caregiver: true
+      child_under_18: true
+      citizen_permanent_resident_or_refugee: true
+      caregiver_and_child_live_in_south_africa: false
+      child_not_in_state_institution: true
+      child_lives_with_caregiver: true
+      caregiver_not_paid_to_look_after_child: true
+      within_six_child_limit: true
+      income_within_means_test: true
+    expect: ineligible
+  - name: Child is cared for in a state institution
+    as_of: 2026-12-16
+    given:
+      primary_caregiver: true
+      child_under_18: true
+      citizen_permanent_resident_or_refugee: true
+      caregiver_and_child_live_in_south_africa: true
+      child_not_in_state_institution: false
+      child_lives_with_caregiver: true
+      caregiver_not_paid_to_look_after_child: true
+      within_six_child_limit: true
+      income_within_means_test: true
+    expect: ineligible
+  - name: Child does not live with the caregiver
+    as_of: 2026-12-16
+    given:
+      primary_caregiver: true
+      child_under_18: true
+      citizen_permanent_resident_or_refugee: true
+      caregiver_and_child_live_in_south_africa: true
+      child_not_in_state_institution: true
+      child_lives_with_caregiver: false
+      caregiver_not_paid_to_look_after_child: true
+      within_six_child_limit: true
+      income_within_means_test: true
+    expect: ineligible
+  - name: Caregiver is paid to look after the child
+    as_of: 2026-12-16
+    given:
+      primary_caregiver: true
+      child_under_18: true
+      citizen_permanent_resident_or_refugee: true
+      caregiver_and_child_live_in_south_africa: true
+      child_not_in_state_institution: true
+      child_lives_with_caregiver: true
+      caregiver_not_paid_to_look_after_child: false
+      within_six_child_limit: true
+      income_within_means_test: true
+    expect: ineligible
+  - name: Seventh child who is not biological or legally adopted
+    as_of: 2026-12-16
+    given:
+      primary_caregiver: true
+      child_under_18: true
+      citizen_permanent_resident_or_refugee: true
+      caregiver_and_child_live_in_south_africa: true
+      child_not_in_state_institution: true
+      child_lives_with_caregiver: true
+      caregiver_not_paid_to_look_after_child: true
+      within_six_child_limit: false
+      income_within_means_test: true
+    expect: ineligible
+  - name: Income above the means test
+    as_of: 2026-12-16
+    given:
+      primary_caregiver: true
+      child_under_18: true
+      citizen_permanent_resident_or_refugee: true
+      caregiver_and_child_live_in_south_africa: true
+      child_not_in_state_institution: true
+      child_lives_with_caregiver: true
+      caregiver_not_paid_to_look_after_child: true
+      within_six_child_limit: true
+      income_within_means_test: false
+    expect: ineligible
+  - name: Before the current recorded rule version
+    as_of: 2026-12-15
+    given:
+      primary_caregiver: true
+      child_under_18: true
+      citizen_permanent_resident_or_refugee: true
+      caregiver_and_child_live_in_south_africa: true
+      child_not_in_state_institution: true
+      child_lives_with_caregiver: true
+      caregiver_not_paid_to_look_after_child: true
+      within_six_child_limit: true
+      income_within_means_test: true
+    expect: not_in_force
+# within_six_child_limit: true if the child is the caregiver's biological or legally adopted child,
+# or the caregiver would not have more than six children who are neither.
+# A jurisdiction reviewer is needed before promoting this draft.

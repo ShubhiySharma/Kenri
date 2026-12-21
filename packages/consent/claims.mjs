@@ -35,6 +35,17 @@ export class MockClaimProvider {
     if (!valid) {
       throw new Error('Invalid consent receipt signature');
     }
+    const payload = signedReceipt.payload || {};
+    if (payload.expires_at && Date.parse(payload.expires_at) <= Date.now()) {
+      throw new Error('Consent receipt has expired');
+    }
+    // Only fields the receipt actually consented to may be released.
+    if (Array.isArray(payload.scope)) {
+      const outside = scope.filter((field) => !payload.scope.includes(field));
+      if (outside.length > 0) {
+        throw new Error(`Fields outside consent scope: ${outside.join(', ')}`);
+      }
+    }
     return scope.map((field) => ({
       type: field,
       value: fixtureValues[field] ?? null,

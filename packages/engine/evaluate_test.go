@@ -87,3 +87,83 @@ func TestEvaluateOutcomesAndDeterminism(t *testing.T) {
 		t.Fatalf("expected not_in_force, got %s", dEarly.Outcome)
 	}
 }
+
+func evalExprForTest(t *testing.T, expr string, env map[string]any) (any, error) {
+	t.Helper()
+	n, err := parseExpr(expr)
+	if err != nil {
+		return nil, err
+	}
+	ctx := &evalCtx{env: env}
+	v, err := ctx.eval(n)
+	if err != nil {
+		return nil, err
+	}
+	if !v.known {
+		return nil, nil
+	}
+	return v.val, nil
+}
+
+func TestUnaryMinusAndDecimalLiterals(t *testing.T) {
+	env := map[string]any{"income_offset": int64(250), "rate": Decimal{Scaled: 25, Scale: 3}}
+	cases := []struct {
+		expr string
+		want any
+	}{
+		{"-5", int64(-5)},
+		{"-income_offset", int64(-250)},
+		{"-(3 - 10)", int64(7)},
+		{"--5", int64(5)},
+		{"10 + -3", int64(7)},
+		{"-2 * 3", int64(-6)},
+		{"0 - -1.5", Decimal{Scaled: 15, Scale: 1}},
+		{"1.5 + 1.5", int64(3)},
+		{"0.1 + 0.2", Decimal{Scaled: 3, Scale: 1}}, // exact, no float drift
+		{"2.50 * 4", int64(10)},
+		{"7.5 / 2.5", int64(3)},
+		{"1.0 / 4", Decimal{Scaled: 25, Scale: 2}},
+		{"rate * 100", Decimal{Scaled: 25, Scale: 1}},
+		{".5 + .5", int64(1)},
+		{"3.0", Decimal{Scaled: 3, Scale: 0}},
+		{"-1.25 < -1", true},
+		{"2.5 >= 2.50", true},
+		{"1.5 in [1, 1.5, 2]", true},
+		{"between(1.5, 1, 2)", true},
+		{"min(2.5, 2)", int64(2)},
+		{"max(2.5, 2)", Decimal{Scaled: 25, Scale: 1}},
+		{"5 / 2", int64(2)}, // integer division unchanged
+	}
+	for _, tc := range cases {
+		got, err := evalExprForTest(t, tc.expr, env)
+		if err != nil {
+			t.Errorf("%q: unexpected error %v", tc.expr, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("%q: got %#v, want %#v", tc.expr, got, tc.want)
+		}
+	}
+}
+
+func TestMalformedNumericLiterals(t *testing.T) {
+	for _, expr := range []string{"1.", "1.2.3", "1abc", "1.5e3", "0.1234567891", "-true", "-\"x\"", "1.5 / 0", "1.5 / 0.0"} {
+		if _, err := evalExprForTest(t, expr, nil); err == nil {
+			t.Errorf("%q: expected error, got none", expr)
+		}
+	}
+}
+
+func TestParseDecimalExactness(t *testing.T) {
+	d, err := ParseDecimal("0.1")
+	if err != nil || d != (Decimal{Scaled: 1, Scale: 1}) || d.String() != "0.1" {
+		t.Fatalf("ParseDecimal(0.1) = %+v, %v", d, err)
+	}
+	if _, err := ParseDecimal("99999999999999999999.5"); err == nil {
+		t.Fatal("expected out-of-range error")
+	}
+	sum, err := AddDecimal(Decimal{Scaled: 1, Scale: 1}, Decimal{Scaled: 2, Scale: 1})
+	if err != nil || sum.String() != "0.3" {
+		t.Fatalf("0.1+0.2 = %v, %v", sum, err)
+	}
+}

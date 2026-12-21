@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kenri-client"
+version = "0.1.0"
+description = "Zero-dependency Python SDK for the Kenri Tier 1 Stateless API"
+readme = { text = "Zero-dependency Python SDK for the Kenri Tier 1 Stateless API.", content-type = "text/plain" }
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = []
+
+[tool.setuptools]
+py-modules = ["kenri_client"]

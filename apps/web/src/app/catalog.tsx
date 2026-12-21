@@ -3,8 +3,11 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
+  loadCachedCatalogSearch,
+  saveCachedCatalogSearch,
   searchLivePrograms,
   programDetailHref,
+  catalogReturnHref,
   saveProgramHref,
   toCheckFromLive,
   workspaceKey,
@@ -12,6 +15,7 @@ import {
   type ProgramSearchFacets,
 } from "../lib/cloud-programs";
 import { CategoryIcon, Icon } from "./ui-icon";
+import { useI18n } from "./locale-provider";
 import { groupRegions } from "../lib/region-search";
 
 const popular = ["Income & savings", "Health", "Housing", "Education", "Families"];
@@ -37,6 +41,7 @@ function readFilters(): Filters {
 }
 
 export function Catalog() {
+  const { t } = useI18n();
   const [filters, setFilters] = useState<Filters>(defaults);
   const [ready, setReady] = useState(false);
 
@@ -50,23 +55,35 @@ const [facets, setFacets] =
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [cloudError, setCloudError] = useState(false);
+  const [usingCachedFallback, setUsingCachedFallback] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
   const [moreError, setMoreError] = useState(false);
 
   const grid = useRef<HTMLUListElement>(null);
   const nextFocus = useRef<number | null>(null);
+  const forceRefresh = useRef(false);
 
   const activeRequest =
     useRef<AbortController | null>(null);
 
   function resetResults() {
-    activeRequest.current?.abort();
+    activeRequest.current?.abort("reset");
     nextFocus.current = null;
 
     setResult(null);
     setLoading(true);
     setLoadingMore(false);
     setCloudError(false);
+    setUsingCachedFallback(false);
     setMoreError(false);
+  }
+
+  function retrySearch() {
+    activeRequest.current?.abort("retry");
+    forceRefresh.current = true;
+    setLoadingMore(false);
+    setMoreError(false);
+    setRetryTick((previous) => previous + 1);
   }
 
   // Restore filters from the URL.
@@ -90,32 +107,46 @@ const [facets, setFacets] =
   useEffect(() => {
     if (!ready) return;
 
+    const refresh = forceRefresh.current;
+    forceRefresh.current = false;
     const controller = new AbortController();
     activeRequest.current = controller;
 
     setLoading(true);
     setCloudError(false);
+    setUsingCachedFallback(false);
+
+    const searchParams = {
+      query: filters.query,
+      region: filters.region,
+      category: filters.category,
+      hasCheck: filters.checksOnly,
+      limit: pageSize,
+    };
 
     const timer = window.setTimeout(() => {
-      void searchLivePrograms(
-        {
-          query: filters.query,
-          region: filters.region,
-          category: filters.category,
-          hasCheck: filters.checksOnly,
-          limit: pageSize,
-        },
-        controller.signal,
-      )
+      void searchLivePrograms(searchParams, controller.signal, { refresh })
         .then((page) => {
           if (controller.signal.aborted) return;
 
+          if (!page.fromCache) saveCachedCatalogSearch(searchParams, page);
           setResult(page);
           setFacets(page.facets);
+          setUsingCachedFallback(Boolean(page.fromCache));
           setLoading(false);
         })
         .catch(() => {
           if (controller.signal.aborted) return;
+
+          const cached = loadCachedCatalogSearch(searchParams);
+          if (cached) {
+            setResult(cached);
+            setFacets(cached.facets);
+            setUsingCachedFallback(true);
+            setCloudError(false);
+            setLoading(false);
+            return;
+          }
 
           setCloudError(true);
           setLoading(false);
@@ -124,10 +155,10 @@ const [facets, setFacets] =
 
     return () => {
       window.clearTimeout(timer);
-      controller.abort();
-      activeRequest.current?.abort();
+      controller.abort("cleanup");
+      activeRequest.current?.abort("cleanup");
     };
-  }, [filters, ready]);
+  }, [filters, ready, retryTick]);
 
   // Restore keyboard focus after loading more programs.
   useEffect(() => {
@@ -264,70 +295,119 @@ setFacets(page.facets);
   return (
     <div className="catalog">
       <div className="filter-panel panel">
-        <label className="search-field">Search programs<span className="search-input">
+        <label className="search-field">{t("catalog.search_label")}<span className="search-input">
           <Icon name="search" />
-          <input type="search" value={query} onChange={(event) => change({ ...filters, query: event.target.value })} placeholder="Dental, housing, scholarships…" />
+          <input type="search" value={query} onChange={(event) => change({ ...filters, query: event.target.value })} placeholder={t("catalog.search_placeholder")} />
         </span></label>
         <div className="filters">
-          <label>Country or region<select value={region} onChange={(event) => change({ ...filters, region: event.target.value })}>
-            <option value="">All regions</option>
+          <label>{t("catalog.region_label")}<select value={region} onChange={(event) => change({ ...filters, region: event.target.value })}>
+            <option value="">{t("catalog.all_regions")}</option>
             {groupedRegions.map(({ group, regions: groupNames }) => (
               <optgroup key={group} label={group}>
                 {groupNames.map((name) => <option key={name} value={name}>{name}</option>)}
               </optgroup>
             ))}
           </select></label>
-          <label>Type of support<select value={category} onChange={(event) => change({ ...filters, category: event.target.value })}>
-            <option value="">All types of support</option>
+          <label>{t("catalog.category_label")}<select value={category} onChange={(event) => change({ ...filters, category: event.target.value })}>
+            <option value="">{t("catalog.all_categories")}</option>
             {categories.map((name) => <option key={name}>{name}</option>)}
           </select></label>
         </div>
         <div className="filter-options">
-          <label className="checkbox"><input type="checkbox" checked={checksOnly} onChange={(event) => change({ ...filters, checksOnly: event.target.checked })} /> Private checks only</label>
-          {(query || region || category || checksOnly) && <button className="text-button" type="button" onClick={() => change(defaults)}>Clear filters</button>}
+          <label className="checkbox"><input type="checkbox" checked={checksOnly} onChange={(event) => change({ ...filters, checksOnly: event.target.checked })} /> {t("catalog.checks_only")}</label>
+          {(query || region || category || checksOnly) && <button className="text-button" type="button" onClick={() => change(defaults)}>{t("catalog.clear_filters")}</button>}
         </div>
       </div>
       <div className="catalog-results">
-        {cloudError && <p className="checker-message" role="alert">Published listings could not load from the database. Check your connection or workspace configuration.</p>}
-        <div className="popular" role="group" aria-label="Popular support types">
+        {cloudError && (
+          <div className="checker-message" role="alert">
+            <span>
+              Published listings could not load from the database. Check your connection or workspace configuration.
+            </span>{" "}
+            <button
+              type="button"
+              className="secondary"
+              onClick={retrySearch}
+            >
+              {t("catalog.retry")}
+            </button>
+          </div>
+        )}
+        {usingCachedFallback && (
+          <div className="checker-message" role="status">
+            <span>
+              Showing saved catalog listings. Retry to refresh them.
+            </span>{" "}
+            <button
+              type="button"
+              className="secondary"
+              onClick={retrySearch}
+            >
+              {t("catalog.retry")}
+            </button>
+          </div>
+        )}
+        <div className="popular" role="group" aria-label={t("catalog.popular_label")}>
           {popular.map((name) => (
             <button key={name} type="button" aria-pressed={category === name} onClick={() => change({ ...filters, category: category === name ? "" : name })}>{name}</button>
           ))}
         </div>
         <p className="result-count" role="status">
           {loading
-  ? "Loading published programs…"
+  ? t("catalog.loading")
   : cloudError
-    ? "Published programs unavailable"
+    ? t("catalog.unavailable")
     : `${totalCount} ${totalCount === 1 ? "program" : "programs"}`}
         </p>
        {!loading && !cloudError && results.length === 0 ? (
           <div className="panel empty">
             <CategoryIcon category="" />
-            <h3>{catalogCount === 0 ? "No published programs yet" : "No programs match these filters"}</h3>
+            <h3>{catalogCount === 0 ? t("catalog.empty_title") : t("catalog.empty_filtered_title")}</h3>
             <p>{catalogCount === 0 ? "Sign in to the workspace to submit, review, and publish benefit programs." : "Try a different search or browse all programs."}</p>
             {catalogCount === 0
-              ? <Link className="button secondary" href="/workspace/">Open workspace</Link>
-              : <button className="secondary" type="button" onClick={() => change(defaults)}>Reset search</button>}
+              ? <Link className="button secondary" href="/workspace/">{t("catalog.open_workspace")}</Link>
+              : <button className="secondary" type="button" onClick={() => change(defaults)}>{t("catalog.reset_search")}</button>}
           </div>
         ) : (
           <>
             <ul className="program-grid" ref={grid}>
-              {results.map((program) => (
-                <li className="panel program-card" key={program.id}>
-                  <div className="card-top"><CategoryIcon category={category || program.category} /><span className={program.hasCheck ? "tag check-tag" : "tag"}>{program.hasCheck ? "Private check" : "Official guidance"}</span></div>
-                  <p className="card-meta">{program.region} <span aria-hidden="true">·</span> {program.category}</p>
-                  <h3>
-                    <Link href={programDetailHref(program.id)} prefetch={false}>{program.title}</Link>
-                  </h3>
-                  <p className="card-description">{program.description}</p>
-                  <div className="card-actions">
-                    {workspaceKey && <Link className="card-save" href={saveProgramHref(`published-${program.id}`)}
-                      aria-label={`Save ${program.title} for later`} prefetch={false}>Save for later</Link>}
-                    <span className="card-arrow"><Icon name="arrow" /></span>
-                  </div>
-                </li>
-              ))}
+              {results.map((program) => {
+                const rpInputs = (program.rulepack_spec as { inputs?: unknown } | undefined)?.inputs;
+                const qs = program.questions_spec;
+                const questionCount = Array.isArray(rpInputs) && qs
+                  ? rpInputs.filter((inp) => inp && typeof inp === "object" && typeof (inp as { id?: unknown }).id === "string" && Object.hasOwn(qs, (inp as { id: string }).id)).length
+                  : qs
+                    ? Object.keys(qs).length
+                    : 0;
+                return (
+                  <li className="panel program-card" key={program.id}>
+                    <div className="card-top">
+                      <CategoryIcon category={category || program.category} />
+                      <span className={program.hasCheck ? "tag check-tag" : "tag"}>
+                        {program.hasCheck ? `Private check · ${questionCount}q` : t("catalog.guidance_badge")}
+                      </span>
+                    </div>
+                    <p className="card-meta">{program.region} <span aria-hidden="true">·</span> {program.category}</p>
+                    <h3>
+                      <Link
+                        href={programDetailHref(program.id, catalogReturnHref(filters))}
+                        prefetch={false}
+                      >
+                        {program.title}
+                      </Link>
+                    </h3>
+                    <p className="card-description">{program.description}</p>
+                    <p className="card-meta">
+                      {program.authority} <span aria-hidden="true">·</span> {program.published_at.slice(0, 10)}
+                    </p>
+                    <div className="card-actions">
+                      {workspaceKey && <Link className="card-save" href={saveProgramHref(`published-${program.id}`)}
+                        aria-label={`Save ${program.title} for later`} prefetch={false}>{t("catalog.save_for_later")}</Link>}
+                      <span className="card-arrow"><Icon name="arrow" /></span>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
             {!loading && !cloudError && totalCount > pageSize && (
   <div className="more-results">
@@ -349,8 +429,8 @@ setFacets(page.facets);
         onClick={() => void loadMore()}
       >
         {loadingMore
-          ? "Loading more programs…"
-          : "Show more programs"}
+          ? t("catalog.loading_more")
+          : t("catalog.load_more")}
 
         <Icon name="down" />
       </button>
