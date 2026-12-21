@@ -211,33 +211,171 @@ revoke execute on function public.workspace_rulepack_spec_valid(jsonb) from publ
 grant execute on function public.workspace_questions_spec_valid(jsonb) to anon, authenticated;
 grant execute on function public.workspace_rulepack_spec_valid(jsonb) to anon, authenticated;
 
--- Reconcile legacy values created before these constraints existed. Invalid metadata is
--- reset to the safe default and invalid slugs are detached, preserving the records.
-update public.workspace_proposals
-set slug = null
-where slug is not null
-  and (char_length(slug) not between 1 and 80 or slug !~ '^[a-z0-9]+(-[a-z0-9]+)*$');
+-- Legacy rows could be written by earlier RPCs that accepted arbitrary slugs and JSON specs.
+-- Preserve every original value in an audit table, then repair the live columns before the new
+-- constraints are validated so an upgrade never fails on existing data.
+create or replace function public.workspace_slug_valid(slug text) returns boolean
+language sql immutable set search_path = ''
+as $$
+  select slug is null
+    or (
+      char_length(slug) between 1 and 80
+      and slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'
+    )
+$$;
 
-update public.workspace_proposals
+create or replace function public.workspace_normalize_legacy_slug(raw text, row_id uuid) returns text
+language sql immutable set search_path = ''
+as $$
+  select coalesce(
+    nullif(
+      btrim(
+        left(
+          btrim(regexp_replace(lower(coalesce(raw, '')), '[^a-z0-9]+', '-', 'g'), '-'),
+          80
+        ),
+        '-'
+      ),
+      ''
+    ),
+    'listing-' || left(replace(row_id::text, '-', ''), 12)
+  )
+$$;
+
+revoke execute on function public.workspace_slug_valid(text) from public, anon, authenticated;
+revoke execute on function public.workspace_normalize_legacy_slug(text, uuid) from public, anon, authenticated;
+
+create table if not exists public.workspace_legacy_repairs (
+  id bigint generated always as identity primary key,
+  table_name text not null,
+  row_id uuid not null,
+  column_name text not null,
+  legacy_value jsonb,
+  repaired_value jsonb,
+  repair_reason text not null,
+  repaired_at timestamptz not null default now(),
+  unique (table_name, row_id, column_name)
+);
+alter table public.workspace_legacy_repairs enable row level security;
+revoke all on public.workspace_legacy_repairs from public, anon, authenticated;
+
+with legacy as (
+  select id,
+         slug as legacy_value,
+         public.workspace_normalize_legacy_slug(slug, id) as repaired_value
+  from public.workspace_proposals
+  where slug is not null and not public.workspace_slug_valid(slug)
+), archived as (
+  insert into public.workspace_legacy_repairs
+    (table_name, row_id, column_name, legacy_value, repaired_value, repair_reason)
+  select 'workspace_proposals', id, 'slug',
+         to_jsonb(legacy_value), to_jsonb(repaired_value),
+         'Invalid legacy slug normalized to kebab-case; original value archived'
+  from legacy
+  on conflict (table_name, row_id, column_name) do nothing
+  returning row_id
+)
+update public.workspace_proposals p
+set slug = legacy.repaired_value
+from legacy
+where p.id = legacy.id;
+
+with legacy as (
+  select id, questions_spec as legacy_value
+  from public.workspace_proposals
+  where not public.workspace_questions_spec_valid(questions_spec)
+), archived as (
+  insert into public.workspace_legacy_repairs
+    (table_name, row_id, column_name, legacy_value, repaired_value, repair_reason)
+  select 'workspace_proposals', id, 'questions_spec',
+         legacy_value, '{}'::jsonb,
+         'Invalid legacy questions specification archived and reset to the safe empty default'
+  from legacy
+  on conflict (table_name, row_id, column_name) do nothing
+  returning row_id
+)
+update public.workspace_proposals p
 set questions_spec = '{}'::jsonb
-where not public.workspace_questions_spec_valid(questions_spec);
+from legacy
+where p.id = legacy.id;
 
-update public.workspace_proposals
+with legacy as (
+  select id, rulepack_spec as legacy_value
+  from public.workspace_proposals
+  where not public.workspace_rulepack_spec_valid(rulepack_spec)
+), archived as (
+  insert into public.workspace_legacy_repairs
+    (table_name, row_id, column_name, legacy_value, repaired_value, repair_reason)
+  select 'workspace_proposals', id, 'rulepack_spec',
+         legacy_value, '{}'::jsonb,
+         'Invalid legacy rulepack specification archived and reset to the safe empty default'
+  from legacy
+  on conflict (table_name, row_id, column_name) do nothing
+  returning row_id
+)
+update public.workspace_proposals p
 set rulepack_spec = '{}'::jsonb
-where not public.workspace_rulepack_spec_valid(rulepack_spec);
+from legacy
+where p.id = legacy.id;
 
-update public.workspace_live_programs
-set slug = null
-where slug is not null
-  and (char_length(slug) not between 1 and 80 or slug !~ '^[a-z0-9]+(-[a-z0-9]+)*$');
+with legacy as (
+  select id,
+         slug as legacy_value,
+         public.workspace_normalize_legacy_slug(slug, id) as repaired_value
+  from public.workspace_live_programs
+  where slug is not null and not public.workspace_slug_valid(slug)
+), archived as (
+  insert into public.workspace_legacy_repairs
+    (table_name, row_id, column_name, legacy_value, repaired_value, repair_reason)
+  select 'workspace_live_programs', id, 'slug',
+         to_jsonb(legacy_value), to_jsonb(repaired_value),
+         'Invalid legacy slug normalized to kebab-case; original value archived'
+  from legacy
+  on conflict (table_name, row_id, column_name) do nothing
+  returning row_id
+)
+update public.workspace_live_programs p
+set slug = legacy.repaired_value
+from legacy
+where p.id = legacy.id;
 
-update public.workspace_live_programs
+with legacy as (
+  select id, questions_spec as legacy_value
+  from public.workspace_live_programs
+  where not public.workspace_questions_spec_valid(questions_spec)
+), archived as (
+  insert into public.workspace_legacy_repairs
+    (table_name, row_id, column_name, legacy_value, repaired_value, repair_reason)
+  select 'workspace_live_programs', id, 'questions_spec',
+         legacy_value, '{}'::jsonb,
+         'Invalid legacy questions specification archived and reset to the safe empty default'
+  from legacy
+  on conflict (table_name, row_id, column_name) do nothing
+  returning row_id
+)
+update public.workspace_live_programs p
 set questions_spec = '{}'::jsonb
-where not public.workspace_questions_spec_valid(questions_spec);
+from legacy
+where p.id = legacy.id;
 
-update public.workspace_live_programs
+with legacy as (
+  select id, rulepack_spec as legacy_value
+  from public.workspace_live_programs
+  where not public.workspace_rulepack_spec_valid(rulepack_spec)
+), archived as (
+  insert into public.workspace_legacy_repairs
+    (table_name, row_id, column_name, legacy_value, repaired_value, repair_reason)
+  select 'workspace_live_programs', id, 'rulepack_spec',
+         legacy_value, '{}'::jsonb,
+         'Invalid legacy rulepack specification archived and reset to the safe empty default'
+  from legacy
+  on conflict (table_name, row_id, column_name) do nothing
+  returning row_id
+)
+update public.workspace_live_programs p
 set rulepack_spec = '{}'::jsonb
-where not public.workspace_rulepack_spec_valid(rulepack_spec);
+from legacy
+where p.id = legacy.id;
 
 -- Add the new constraints without validating during the initial table scan, then
 -- validate them separately after legacy rows have been reconciled.
@@ -260,11 +398,7 @@ alter table public.workspace_proposals
 alter table public.workspace_proposals
   drop constraint if exists workspace_proposals_slug_check,
   add constraint workspace_proposals_slug_check check (
-    slug is null
-    or (
-      char_length(slug) between 1 and 80
-      and slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'
-    )
+    public.workspace_slug_valid(slug)
   ) not valid;
 alter table public.workspace_proposals
   validate constraint workspace_proposals_slug_check;
@@ -288,11 +422,7 @@ alter table public.workspace_live_programs
 alter table public.workspace_live_programs
   drop constraint if exists workspace_live_programs_slug_check,
   add constraint workspace_live_programs_slug_check check (
-    slug is null
-    or (
-      char_length(slug) between 1 and 80
-      and slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'
-    )
+    public.workspace_slug_valid(slug)
   ) not valid;
 alter table public.workspace_live_programs
   validate constraint workspace_live_programs_slug_check;
